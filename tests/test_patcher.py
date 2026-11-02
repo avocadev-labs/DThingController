@@ -67,12 +67,19 @@ class Sim:
         cls, text = b["maxclass"], b.get("text", "")
         args = text.split()[1:]
         st = self.state.setdefault(oid, {})
-        if cls in ("live.tab", "live.numbox"):
-            self.emit(oid, 0, v)
+        if isinstance(v, str) and v.startswith("active "):
+            st["active"] = int(v.split()[1])
+        elif cls in ("live.tab", "live.numbox"):
+            if v != "bang":
+                st["v"] = v
+            initial = b["saved_attribute_attributes"]["valueof"].get("parameter_initial", [0])[0]
+            self.emit(oid, 0, st.get("v", initial))
         elif cls == "live.text":
             self.emit(oid, 0, v)
         elif cls == "message":
             self.emit(oid, 0, int(text) if text.lstrip("-").isdigit() else text)
+        elif cls == "comment":
+            st["text"] = v
         elif cls != "newobj":
             return
         elif text.startswith("route 1 bang"):
@@ -83,6 +90,13 @@ class Sim:
                 return
             a = st.get("arg", int(args[0]))
             self.emit(oid, 0, v + a if text[0] == "+" else v - a if text[0] == "-" else v * a)
+        elif text.startswith("== "):
+            self.emit(oid, 0, int(v == int(args[0])))
+        elif text.startswith("sel "):
+            outs = [int(a) for a in args]
+            self.emit(oid, outs.index(v) if v in outs else len(outs), "bang" if v in outs else v)
+        elif text.startswith("prepend "):
+            self.emit(oid, 0, f"{args[0]} {v}")
         elif text.startswith("i "):
             if inlet == 1:
                 st["v"] = v
@@ -103,7 +117,7 @@ class Sim:
         elif text.startswith("gate"):
             if inlet == 0:
                 st["open"] = v
-            elif st.get("open"):
+            elif st.get("open", int(args[1]) if len(args) > 1 else 0):
                 self.emit(oid, 0, v)
         elif text == "iter":
             for x in v:
@@ -116,8 +130,8 @@ class Sim:
             self.emit(oid, 0, "bang")
 
 
-def run(actions, ready=True):
-    sim = Sim()
+def run(actions, ready=True, sim=None):
+    sim = sim or Sim()
     if ready:
         sim.recv(by_text("live.thisdevice")[0], 0, "bang")
     for target, value in actions:
@@ -133,8 +147,31 @@ check(run([("Channel", 5), ("Clock", 5)]) == [0xB4, 18, 80], "channel 5 -> CC on
 check(run([("Step1", 1)]) == [0x90, 60, 100, 0x90, 60, 0], "STEP 1 -> C note on + off")
 check(run([("Channel", 2), ("Step7", 1)]) == [0x91, 70, 100, 0x91, 70, 0], "STEP 7 -> B♭ on channel 2")
 sent = run([("Resend", 1)])
-check(len(sent) == 9 and [sent[1], sent[4], sent[7]] == [16, 17, 18], "RESEND sends CC16, CC17, CC18 once each")
+check(sent == [0xB0, 16, 112, 0xB0, 17, 0, 0xB0, 18, 0], "RESEND sends initial CC16, CC17, CC18 once each")
 check(run([("Step3", 0)]) == [], "releasing a step button sends nothing")
+
+
+def hint_text(sim):
+    return " ".join(sim.state.get(b, {}).get("text", "") for b, x in BOXES.items()
+                    if x["maxclass"] == "comment" and x.get("presentation_rect", [0, 0])[1] == 123)
+
+
+check(run([("ClockSource", 1), ("Length", 3), ("Clock", 2), ("Resend", 1)]) == [],
+      "SWITCH = EXTERNAL: no CCs, no RESEND")
+check(run([("ClockSource", 2), ("Step2", 1)]) == [0x90, 62, 100, 0x90, 62, 0], "SWITCH = INTERNAL: steps still sent")
+check(run([("ClockSource", 1), ("Step8", 1)]) == [0x90, 71, 100, 0x90, 71, 0], "SWITCH = EXTERNAL: steps still sent")
+sim = Sim()
+run([("Length", 3), ("ClockSource", 2)], sim=sim)
+check(sim.state[by_varname("Length")].get("active") == 0 and sim.state[by_varname("Resend")].get("active") == 0,
+      "SWITCH = INTERNAL greys out the CC rows and RESEND")
+check("Internal" in hint_text(sim), f"SWITCH = INTERNAL hint: {hint_text(sim)!r}")
+sim.sent.clear()
+run([("ClockSource", 0)], sim=sim)
+check(len(sim.sent) == 9 and sim.sent[:3] == [0xB0, 16, 48] and sim.state[by_varname("Length")].get("active") == 1,
+      "back to MIDI re-enables and resends the stored CCs")
+check(run([("ClockSource", 1)], ready=False) == [], "SWITCH recall while loading sends nothing")
+hints = [b.get("text", "") for b in BOXES.values() if b["maxclass"] == "message" and b["text"].startswith("set ")]
+check(len(hints) == 6 and not any(c in h for h in hints for c in ",;$"), "6 hint messages, no Max separators")
 
 # ------------------------------------------------------------------ routing-status logic (node)
 js = subprocess.run(["node", "-e", """

@@ -13,7 +13,21 @@ Edit `device/build_device.py`, never the generated `D-Thing.maxpat` / `.amxd`.
 ## Setup in Live
 1. Put **D-Thing** on a MIDI track and set the track's **MIDI To = DOREMiDi**.
 2. Preferences › Link/Tempo/MIDI › Output **DOREMiDi**: **Sync ON** (clock + Start/Stop/Continue follow Live's transport).
-3. On the D-Thing: Clock switch = **MIDI Clock**, MIDI/programming switch = MIDI, channel = 1 (or omni, Control+8).
+3. On the D-Thing: MIDI/programming switch = MIDI, channel = 1 (or omni, Control+8), sequencer option = MIDI Mode
+   for the step notes.
+4. Set the device's **SWITCH** to the position of the D-Thing's Clock switch (the switch itself can't be read or set over MIDI).
+
+## Clock switch modes
+| SWITCH | Who sets the pace | What the device sends |
+|---|---|---|
+| **MIDI** | Live's transport (MIDI Sync: F8 + Start/Stop/Continue) | LENGTH/PATTERN/CLOCK CCs + steps |
+| **EXTERNAL** | analog pulses at the D-Thing's Trigger In | steps only |
+| **INTERNAL** | the D-Thing's Tempo knob / tap tempo | steps only |
+
+The docs: "MIDI CC message support is only available in MIDI clock mode", and Start/Stop/Continue only act in MIDI Clock.
+So in EXTERNAL/INTERNAL the CC rows and RESEND grey out and send nothing; set length/pattern and press Run on the unit.
+Step notes work in every mode: while the D-Thing runs, its clock source decides when the step fires; stopped, it fires
+at once. Switching back to MIDI resends all three CCs so the unit matches the device again.
 
 ## Controls
 - **LENGTH / PATTERN / CLOCK**: CC16 / CC17 / CC18, 8 positions sent as 0,16,…,112 (the D-Thing reads the high bits;

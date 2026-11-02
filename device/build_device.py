@@ -2,8 +2,11 @@
 """build_device.py — generates 'D-Thing.maxpat' and 'D-Thing.amxd' (Max MIDI Effect). Edit this, never the patcher.
 
 Signal paths (docs/DECISIONS.md):
-  CC16/17/18  live.tab index -> x16 (the D-Thing reads the high bits: 0,16,…,112) -> [status CC value] -> load gate
-              -> iter -> midiout -> the track's MIDI To (DOREMiDi)
+  CC16/17/18  live.tab index -> x16 (the D-Thing reads the high bits: 0,16,…,112) -> [status CC value] -> CC gate
+              -> load gate -> iter -> midiout -> the track's MIDI To (DOREMiDi)
+  SWITCH      mirrors the D-Thing's hardware Clock switch (no MIDI message sets it). The unit only reads CCs in MIDI
+              Clock, so EXTERNAL/INTERNAL shut the CC gate, grey the CC rows, and leave the step notes as the one path;
+              returning to MIDI resends all three CCs.
   step notes  live.text -> pitch (C D E F G A Bb B = steps 1-8) -> makenote -> [status pitch vel] -> load gate -> midiout
   clock       NOT generated here: Live's own MIDI Sync on the DOREMiDi output sends F8/FA/FB/FC with the transport
   clips       midiin -> midiout, untouched
@@ -31,6 +34,15 @@ CC_ROWS = [  # (cc, label, parameter longname, tab items, initial index)
     (16, "LENGTH", "D-Thing Length", [str(i) for i in range(1, 9)], 7),
     (17, "PATTERN", "D-Thing Pattern", [str(i) for i in range(1, 9)], 0),
     (18, "CLOCK", "D-Thing Clock Mult", ["×1", "×2", "×3", "×4", "×1", "÷2", "÷3", "÷4"], 0),
+]
+CLOCK_SOURCES = ["MIDI", "EXTERNAL", "INTERNAL"]  # the D-Thing's Clock switch positions
+MODE_HINTS = [  # (line 1, line 2) per Clock switch position; no commas/semicolons, they split Max messages
+    ("MIDI Clock: CCs + steps. Clock and Start/Stop = Live Prefs › MIDI Output DOREMiDi › Sync ON.",
+     "Live's transport runs the D-Thing. CLOCK ×/÷ multiplies Live's tempo."),
+    ("External: the analog Trigger In sets the pace. Only the steps (notes) are sent.",
+     "CCs + Start/Stop are ignored here - set length/pattern and Run on the unit. Running steps wait for a trigger."),
+    ("Internal: the Tempo knob (or tap tempo) sets the pace. Only the steps (notes) are sent.",
+     "CCs + Start/Stop are ignored here - set length/pattern and Run on the unit. Running steps wait for a beat."),
 ]
 STEP_PITCHES = [60, 62, 64, 65, 67, 69, 70, 71]  # docs: any C = step 1, D = 2, E, F, G, A, B♭, B = 8
 STEP_NAMES = ["C", "D", "E", "F", "G", "A", "B♭", "B"]
@@ -125,7 +137,9 @@ def pressed(ui, x, y):
 # ================================================================== presentation
 panel(0, 0, W, H, BG)
 label("D-THING", 8, 4, 80, 11.0, WHITE, 1)
-status = label("MIDI To: …", 92, 7, 440, 8.0, GREY)
+status = label("MIDI To: …", 92, 7, 250, 8.0, GREY)
+label("SWITCH", 350, 7, 34, 7.5, GREY, 1)
+mode = tab(CLOCK_SOURCES, 386, 4, 146, 16, "ClockSource", "D-Thing Clock Switch", 0)
 for row, (cc, text, long, items, initial) in enumerate(CC_ROWS):
     y = 28 + 24 * row
     label(f"{text}  CC{cc}", 8, y + 3, 80, 7.5, GREY, 1)
@@ -136,10 +150,9 @@ steps = [button(f"{i + 1}  {n}", 92 + 55.5 * i, 100, 52, 18, f"Step{i + 1}", f"D
 label("CH", 8, 129, 20, 7.5, GREY, 1)
 chan = numbox(30, 126, 34, 18, "Channel", "D-Thing MIDI Channel", 1, 16, 1)
 resend = button("RESEND", 70, 126, 56, 18, "Resend", "D-Thing Resend CCs")
-label("Clock + Start/Stop/Continue = Live Prefs › Link/Tempo/MIDI › Output DOREMiDi › Sync ON.", 134, 123, 400, 7.0, GREY)
-label("D-Thing Clock switch = MIDI Clock (the CCs need it too).", 134, 134, 400, 7.0, GREY)
-label("CC positions 0,16,…,112 (fw ≥ 1.3). LENGTH/PATTERN/CLOCK labels follow the unit's button order; "
-      "check the D-Thing screen. Steps = notes in MIDI mode.", 8, 150, 526, 6.5, GREY)
+hints = [label(text, 134, y, 400, 7.0, GREY) for text, y in zip(MODE_HINTS[0], (123, 134))]
+label("Set SWITCH to match the unit's Clock switch. Steps need the D-Thing's MIDI Mode and work with every switch "
+      "position. CC positions 0,16,…,112 (fw ≥ 1.3).", 8, 150, 526, 6.5, GREY)
 
 # ================================================================== engine
 thisdev = newobj("live.thisdevice", 20, 20, 1, 3, ["bang", "int", "int"], w=100)
@@ -177,14 +190,18 @@ def status_byte(base, x, y):
     return holder
 
 
-def message_builder(status_base, data1, x, y):
-    """[pack status data1 data2]: data2 (and data1 when 0) arrive cold, then the status bang fires the list."""
+def message_builder(status_base, data1, x, y, dest):
+    """[pack status data1 data2] -> dest: data2 (and data1 when 0) arrive cold, then the status bang fires the list."""
     holder = status_byte(status_base, x, y)
     pack = newobj(f"pack {status_base} {data1} 0", x, y + 90, 3, 1, w=90)
     line(holder, pack, 0, 0)
-    line(pack, load_gate, 0, 1)
+    line(pack, dest, 0, 1)
     return holder, pack
 
+
+# The D-Thing ignores CCs outside MIDI Clock, so they only pass while SWITCH = MIDI.
+cc_gate = newobj("gate 1 1", 400, 300, 2, 1)
+line(cc_gate, load_gate, 0, 1)
 
 resend_all = newobj("t b b b", 560, 20, 1, 3, ["bang"] * 3)
 resend_press = pressed(resend, 560, -10)
@@ -192,7 +209,7 @@ line(resend_press, resend_all, 0)
 line(resend_press, resend_all, 1)
 for row, (cc, ui) in enumerate(CC_ROWS):
     x = 400 + 140 * row
-    holder, pack = message_builder(176, cc, x, 120)
+    holder, pack = message_builder(176, cc, x, 120, cc_gate)
     scale = newobj("* 16", x, 90, 2, 1)
     line(ui, scale)
     order = newobj("t b i", x, 240, 1, 2, ["bang", ""])
@@ -201,7 +218,30 @@ for row, (cc, ui) in enumerate(CC_ROWS):
     line(order, holder, 0, 0)
     line(resend_all, ui, 2 - row)
 
-note_holder, note_pack = message_builder(144, 0, 820, 120)
+# SWITCH: right outlet first, so the gate is open before the MIDI-only resend fires.
+mode_split = newobj("t i i", 1700, 20, 1, 2)
+line(mode, mode_split)
+is_midi = newobj("== 0", 1700, 50, 2, 1)
+line(mode_split, is_midi, 1)
+midi_split = newobj("t i i", 1700, 80, 1, 2)
+line(is_midi, midi_split)
+line(midi_split, cc_gate, 1, 0)
+activate = newobj("prepend active", 1700, 110, 1, 1, w=100)
+line(midi_split, activate, 0)
+for ui in [ui for _, ui in CC_ROWS] + [resend]:
+    line(activate, ui)
+back_to_midi = newobj("sel 0", 1820, 50, 2, 2, ["bang", ""])
+line(mode_split, back_to_midi, 0)
+line(back_to_midi, resend_all)
+hint_select = newobj("sel 0 1 2", 1900, 50, 4, 4, ["bang", "bang", "bang", ""], w=70)
+line(mode_split, hint_select, 1)
+for i, pair in enumerate(MODE_HINTS):
+    for k, (text, hint) in enumerate(zip(pair, hints)):
+        m = message(f"set {text}", 1900 + 40 * i, 90 + 30 * (2 * i + k))
+        line(hint_select, m, i)
+        line(m, hint)
+
+note_holder, note_pack = message_builder(144, 0, 820, 120, load_gate)
 makenote = newobj("makenote 100 120", 820, 90, 3, 2, w=110)
 line(makenote, note_pack, 1, 2)          # velocity first (right-to-left), cold
 note_order = newobj("t b i", 820, 240, 1, 2, ["bang", ""])
@@ -218,6 +258,7 @@ for i, (ui, pitch) in enumerate(zip(steps, STEP_PITCHES)):
 # ================================================================== write
 DESC = ("D-Thing — Serendipity Synths D-Thing (DFAM Thing) controller. Pattern length (CC16), pattern type (CC17) and "
         "clock multiplier (CC18) as automatable 8-position selectors, plus steps 1-8 as notes (C D E F G A B♭ B). "
+        "SWITCH mirrors the unit's Clock switch: MIDI sends CCs + steps; EXTERNAL and INTERNAL send steps only. "
         "Sends through the track's MIDI To (DOREMiDi). Clock and Start/Stop/Continue come from Live's MIDI Sync. "
         "Shows the track's MIDI To; never changes routing. Nothing is sent while the device loads.")
 patcher = {"patcher": {
