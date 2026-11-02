@@ -173,6 +173,9 @@ class Sim:
             self.emit(oid, 0, "bang")
         elif text == "live.thisdevice":
             self.emit(oid, 0, "bang")
+        elif text == "midiinfo":
+            for msg in ("clear", ["append", "DOREMiDi"], ["append", "D-THING"]):
+                self.emit(oid, 0, msg)
 
 
 def ready(sim=None):
@@ -250,6 +253,15 @@ for byte in (0xB0, 17, 32):
     sim.recv(by_text("midiin")[0], 0, byte)
 check(["ccin", 17, 32] in sim.panel, "clip CCs are copied to the panel")
 
+# ------------------------------------------------------------------ connection poll
+poll = by_prefix("metro 2000")
+check(any(l["destination"][0] == poll and BOXES[l["source"][0]].get("text") == "1" for l in LINES),
+      "load gate opener starts the 2 s MIDI port poll")
+sim = ready()
+sim.emit(poll, 0, "bang")
+check(sim.panel == [["ports", "clear"], ["ports", "append", "DOREMiDi"], ["ports", "append", "D-THING"],
+                    "ports done"], f"a poll lists the MIDI outputs to the panel, then closes the list: {sim.panel}")
+
 # ------------------------------------------------------------------ routing-status logic (node)
 js = subprocess.run(["node", "-e", """
 const r = require(process.argv[1]);
@@ -257,14 +269,15 @@ console.log([
   r.routeName(['{"output_routing_type": {"display_name": "DOREMiDi", "identifier": 7}}']) === 'DOREMiDi',
   r.routeName([]) === '',
   r.statusFor('DOREMiDi')[0] === true,
-  r.statusFor('SYNTRX II')[0] === true,
+  r.statusFor('D-THING')[0] === true,
+  r.statusFor('SYNTRX II')[0] === false,
   r.statusFor('No Output')[0] === false,
   r.statusFor('Midihub MH-04DM4S6 A')[0] === false,
   /^[\\x00-\\x7f]*$/.test(r.statusFor('No Output')[1] + r.statusFor('X')[1] + r.statusFor('SYNTRX II')[1]),
 ].join(' '));
 """, os.path.join(DEVICE, "dthing_route.js")], capture_output=True, text=True)
 results = js.stdout.split()
-check(len(results) == 7 and all(r == "true" for r in results), f"route status logic (node): {js.stdout.strip() or js.stderr}")
+check(len(results) == 8 and all(r == "true" for r in results), f"route status logic (node): {js.stdout.strip() or js.stderr}")
 
 print(f"\n{'FAILED ' + str(len(failures)) if failures else 'ALL PASS'}")
 sys.exit(1 if failures else 0)

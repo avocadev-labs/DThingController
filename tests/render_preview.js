@@ -39,7 +39,26 @@ function shot(name, setup) {
     console.log(svg);
 }
 
+function ports(dev, names) {
+    dev.ctx.ports("clear");
+    names.forEach(n => dev.ctx.ports("append", n));
+    dev.ctx.ports("done");
+}
+
 shot("stopped", () => {});
+shot("connected", dev => {
+    dev.ctx.routename("D-THING");
+    ports(dev, ["Fireface UCX II", "DOREMiDi", "D-THING", "DB-01"]);
+});
+shot("disconnected", dev => {
+    dev.ctx.routename("DOREMiDi");
+    ports(dev, ["Fireface UCX II", "DOREMiDi UMH-30 Port 1", "DB-01"]);
+});
+shot("assigned-elsewhere", dev => {
+    startPlaying(dev, 5.1);
+    dev.ctx.routename("DOREMiDi");
+    ports(dev, ["Fireface UCX II", "DOREMiDi", "SYNTRX II"]);
+});
 shot("playing", dev => {
     startPlaying(dev, 5.1);
     dev.ctx.param("clock", 4);

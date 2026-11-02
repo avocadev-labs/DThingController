@@ -5,6 +5,7 @@
 //   length|pattern|clock|source|channel <index>   -> the hidden Live parameters (which echo back here)
 //   cc <num> <value> / note <pitch> / resend      -> the MIDI builders
 //   engine <message…>                             -> the APP sequencer
+// Connection inputs: "ports clear|append <name>|done" ([midiinfo], polled) and "routename <name>" (dthing_route.js).
 autowatch = 0;
 inlets = 1;
 outlets = 1;
@@ -24,6 +25,9 @@ var STATUS_LABEL_W = 25; // MIDI TO / CHANNEL / CLOCK labels, up to their values
 var STATUS_VALUE_W = 118;
 var HINT_END = 584;     // the editor hint stops before the clock-switch column
 var KNOB_DRAG_PX = 14;  // vertical pixels per option when dragging a knob
+var OFFLINE_DIM = [0.20, 0.20, 0.22, 0.48]; // grey wash over the panel while the unit can't be reached
+var OFFLINE_LABEL_X = 370; // under the step keys
+var OFFLINE_LABEL_Y = 151;
 
 // Taken from the hardware: black anodised case, bright blue backlit 16x2 LCD, red square RUN and round red step
 // caps, black knobs with red pointers. Green/amber/cyan/violet stay only as status colours (OK, sent, warnings, edits).
@@ -66,7 +70,8 @@ var state = {
     realignAt: null, ready: false, length: 8, pattern: 0, clock: CLOCK_NORMAL, source: 0, channel: 1, tempo: 120,
     page: "play", sel: 0, midiTo: {ok: false, text: "MIDI To: waiting for Live"},
     inAt: -1e9, outAt: -1e9, message: "", messageAt: -1e9, lastStep: -1, lastStepAt: -1e9, repeatRun: 1,
-    flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false
+    flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false,
+    ports: null, portScan: null, routeName: null  // connection inputs; null = not reported yet
 };
 var program = defaultProgram();
 var transport = createTransport();
@@ -235,6 +240,23 @@ function lightNote(pitch) {
 function midito(ok, text) {
     state.midiTo = {ok: !!ok, text: arrayfromargs(arguments).slice(1).join(" ")};
     mgraphics.redraw();
+}
+
+// The track's MIDI To display name, raw (midito carries the sentence for the status line).
+function routename() {
+    state.routeName = arrayfromargs(arguments).join(" ");
+}
+
+// [midiinfo] lists the MIDI outputs as "clear", one "append <name>" each, then the patcher adds "done".
+function ports(cmd) {
+    if (cmd === "clear") {
+        state.portScan = [];
+    } else if (cmd === "append" && state.portScan) {
+        state.portScan.push(arrayfromargs(arguments).slice(1).join(" "));
+    } else if (cmd === "done" && state.portScan) {
+        state.ports = state.portScan;
+        state.portScan = null;
+    }
 }
 
 // Blob parameter: Live stores the program with the set.
@@ -792,6 +814,24 @@ function drawClockInfo(t) {
     text("unit PPQN " + program.ppqn + " (SETUP)  ·  Live sends 24", x, y + 26, 4.8, C.dim, "left");
 }
 
+/** Greys the whole panel while the unit can't be reached; drawing only, so every control still works. */
+function drawOffline() {
+    var status = connectionStatus(state.ports, state.routeName);
+    if (!status.known || status.ok) return;
+    var g = mgraphics;
+    setc(OFFLINE_DIM);
+    roundRect(0.5, 0.5, VW - 1, VH - 1, 7);
+    g.fill();
+    var label = "NOT CONNECTED  ·  " + status.reason;
+    g.select_font_face("Arial Bold");
+    g.set_font_size(5 + FONT_BUMP);
+    var w = g.text_measure(label)[0] + 14;
+    setc([0, 0, 0, 0.75]);
+    roundRect(OFFLINE_LABEL_X - w / 2, OFFLINE_LABEL_Y - 9, w, 12, 6);
+    g.fill();
+    text(label, OFFLINE_LABEL_X, OFFLINE_LABEL_Y, 5, C.amber, "center");
+}
+
 // ================================================================== paint
 
 function paint() {
@@ -816,6 +856,7 @@ function paint() {
     drawSourceSwitch(t);
     for (var i = 0; i < KNOBS.length; i++) drawKnob(KNOBS[i], knobValue(KNOBS[i]), t);
     drawClockInfo(t);
+    drawOffline();
     g.restore();
 }
 

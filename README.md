@@ -44,6 +44,10 @@ Edit `device/build_device.py` and `device/js/*.js`. Never edit the generated `D-
   Return actions. TIMING: wheel (Shift ×5) or drag sideways; double-click/RESET STEP = 0. Saved with the Live set.
 - **SETUP**: unit PPQN, channel, RESEND CCs (after power-cycling the unit).
 - Status: MIDI To (read-only), channel, IN / OUT / CLK lights. They show what left Live, never a reply.
+- **NOT CONNECTED**: the panel greys over (controls keep working) while the path to the unit is missing, and clears by
+  itself within ~2 s: NO DOREMiDi (cable unplugged), NO MIDI TO, MIDI TO ELSEWHERE, or CABLE ASSIGNED ELSEWHERE
+  (Avocado MIDI Hub has the cable under SYNTRX II / DB-01, not D-Thing). A switched-off D-Thing on a plugged-in cable
+  can't be detected: the unit never answers.
 
 All earlier parameters remain as Live parameters (automation, Push): Length, Pattern, Clock Mult, Clock Switch, MIDI
 Channel, Resend, Step 1–8. Nothing is sent for the first second after loading, so opening a set doesn't push values.

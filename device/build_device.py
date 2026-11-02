@@ -21,6 +21,8 @@ Signal paths (docs/DECISIONS.md, docs/CAPABILITIES.md):
   echo        everything leaving the load gate is copied to the panel ("sentmsg") — the OUT light and the step
               lights show what was really sent
   status      live.thisdevice -> dthing_route.js (read-only LiveAPI observer of the track's MIDI To) -> panel
+  connection  [metro 2000] -> [t b b] -> [midiinfo] (MIDI output names) -> "ports …" -> panel, then "ports done";
+              with the MIDI To name the panel greys itself while the DOREMiDi path to the unit is missing
 Pure Max objects only: no node.script, no helper process.
 """
 import json
@@ -45,6 +47,7 @@ CC_ROWS = [  # (cc, panel message, parameter varname, longname, tab items, initi
 CLOCK_SOURCES = ["MIDI", "EXTERNAL", "INTERNAL"]  # the D-Thing's Clock switch positions
 STEP_PITCHES = [60, 62, 64, 65, 67, 69, 70, 71]  # docs: any C = step 1, D = 2, E, F, G, A, B♭, B = 8
 APP_GRID = "40 ticks"  # 1/12 beat: every clock factor's step is a whole number of these
+PORT_POLL_MS = 2000  # how often the MIDI output list is re-read for the connection check
 
 boxes, lines = [], []
 _count = [0]
@@ -254,6 +257,19 @@ pipe = newobj("pipe 0 0", 1700, 280, 2, 1)
 line(engine, pipe, 0)
 line(engine, pipe, 1)
 line(pipe, makenote)
+
+# Connection: re-list the MIDI outputs every PORT_POLL_MS. [t b b] fires right to left, so midiinfo's clear/append
+# messages reach the panel before "ports done" closes the list. Started by the load gate opener (it sends 1).
+port_poll = newobj(f"metro {PORT_POLL_MS}", 140, 120, 2, 1, ["bang"], w=90)
+line(open_msg, port_poll)
+port_order = newobj("t b b", 140, 150, 1, 2, ["bang", "bang"])
+line(port_poll, port_order)
+midiinfo = newobj("midiinfo", 200, 180, 2, 1)
+line(port_order, midiinfo, 1)
+to_panel(midiinfo, "ports", 200, 210)
+ports_done = message("ports done", 140, 240)
+line(port_order, ports_done, 0)
+line(ports_done, panel)
 
 # ================================================================== write
 DESC = ("D-Thing — Serendipity Synths D-Thing (DFAM Thing) hardware panel. RUN drives Live's transport (Live's MIDI Sync "

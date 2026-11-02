@@ -22,6 +22,12 @@
 - **One jsui panel over hidden Live parameters.** The parameters stay the source of truth (automation, recall, Push);
   the panel sets them and draws their echo, so every path (click, automation, recall) is the same. The cost: hidden
   parameters can't be MIDI-mapped by clicking them in Live's map mode.
+- **Connection = the path, not the unit.** The D-Thing never answers and isn't a CoreMIDI device, so "connected" means
+  only: a DOREMiDi port is listed (pure Max `[midiinfo]`, polled every 2 s), the track's MIDI To is that cable or
+  Avocado MIDI Hub's D-Thing port, and, when the Hub names any of the cable-sharing instruments (D-Thing, SYNTRX II,
+  DB-01), a D-Thing port exists. The Hub's assignment prefs aren't readable from Max, so the virtual port names stand in
+  for them. DOREMiDi UMH hub ports are a different interface and don't count as the cable. Unit power can't be
+  detected. While the state is unknown (nothing reported yet, or `[midiinfo]` lists nothing) the panel is not greyed.
 - **Model / panel / engine split, concatenated at build.** `js/model.js` holds every rule as pure functions (node-tested);
   `build_device.py` prepends it to `panel.js` and `engine.js`, since Max's classic JS has no module loader. Generated
   scripts are escaped to plain ASCII so the engine's source encoding can't garble ×, ÷, ♭.

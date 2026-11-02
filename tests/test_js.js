@@ -148,6 +148,22 @@ check(m.stepConfidence({seq: 0, source: 0, state: "playing"}) === "PREDICTED" &&
     m.stepConfidence({seq: 1, source: 2, state: "playing"}) === "SENT" &&
     m.stepConfidence({seq: 0, source: 1, state: "playing"}) === "UNIT CLOCK", "step-light confidence labels");
 
+// ------------------------------------------------------------------ model: connection
+const cs = m.connectionStatus;
+const cable = ["IAC Driver Bus 1", "DOREMiDi", "Fireface UCX II"];
+check(!cs(null, "DOREMiDi").known && !cs([], "DOREMiDi").known && !cs(cable, null).known,
+    "unknown until both the port list and MIDI To are reported (an empty list = Max listed nothing)");
+check(same(cs(cable, "DOREMiDi"), {known: true, ok: true, reason: ""}), "cable present + MIDI To = cable: connected");
+check(cs(["DOREMiDi UMH-30 Port 1", "DB-01"], "DOREMiDi").reason === "NO DOREMiDi",
+    "no cable (a UMH hub port is a different interface): NO DOREMiDi");
+check(cs(cable, "No Output").reason === "NO MIDI TO" && cs(cable, "").reason === "NO MIDI TO", "MIDI To unset");
+check(cs(cable.concat("SYNTRX II"), "SYNTRX II").reason === "MIDI TO ELSEWHERE", "MIDI To another port");
+check(cs(cable.concat("D-THING"), "D-THING").ok && cs(cable.concat("D-Thing", "DB-01"), "DOREMiDi").ok,
+    "Hub has the cable as D-Thing: connected via the virtual port or the cable itself");
+check(cs(cable.concat("SYNTRX II"), "DOREMiDi").reason === "CABLE ASSIGNED ELSEWHERE",
+    "Hub has the cable assigned to another instrument");
+check(cs(["DOREMiDi"], "D-THING").ok, "the D-Thing port's name alone (Hub port without other identities) is fine");
+
 // ------------------------------------------------------------------ engine (APP sequencer)
 function engine() {
     const e = load(path.join(ROOT, "device", "dthing_engine.js"));
@@ -356,6 +372,30 @@ d.ctx.state.source = 2;
 d.out.length = 0;
 press("realign");
 check(has(d, ["resend"]) && !msgs(d).some(x => x[0] === "raw"), "off MIDI Clock: CCs only, no Start/Stop");
+
+// ------------------------------------------------------------------ panel: connection overlay
+function scan(dev, names) {
+    dev.ctx.ports("clear");
+    names.forEach(n => dev.ctx.ports.apply(null, ["append"].concat(n.split(" "))));
+    dev.ctx.ports("done");
+}
+d = panel();
+check(!d.paint().texts.some(x => /NOT CONNECTED/.test(x)), "no overlay before anything is reported");
+d.ctx.routename("DOREMiDi");
+scan(d, ["Fireface UCX II", "DOREMiDi UMH-30 Port 1"]);
+check(d.paint().texts.some(x => x === "NOT CONNECTED  ·  NO DOREMiDi"), "cable missing: grey overlay + reason");
+d.ctx.ports("clear");
+d.ctx.ports("append", "DOREMiDi");
+check(d.paint().texts.some(x => /NOT CONNECTED/.test(x)), "a half-read list doesn't change the state");
+d.ctx.ports("done");
+check(!d.paint().texts.some(x => /NOT CONNECTED/.test(x)), "cable back: overlay gone by itself");
+d.ctx.routename("SYNTRX", "II");
+check(d.paint().texts.some(x => /MIDI TO ELSEWHERE/.test(x)), "MIDI To name with spaces is joined back");
+d.ctx.routename("No", "Output");
+check(d.paint().texts.some(x => /NO MIDI TO/.test(x)), "MIDI To unset: greyed");
+d.out.length = 0;
+d.ctx.onclick(...stepXY(2), 1, 0, 0, 0, 0, 0);
+check(has(d, ["note", 64]), "controls still work while greyed (step 3 sends E)");
 
 console.log(`\n${failures.length ? "FAILED " + failures.length : "ALL PASS"}`);
 process.exit(failures.length ? 1 : 0);

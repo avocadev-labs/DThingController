@@ -4,7 +4,7 @@ Sources of the two generated scripts (`build_device.py` concatenates them and es
 
 | File | Role | Ends up in |
 |---|---|---|
-| `model.js` | Every D-Thing rule and the device's state as pure functions: CC bands, step orders, Multistep cursor, swing/microtiming offsets, transport state (observed / commanded / predicted), LCD text, program storage. No Max calls. | both |
+| `model.js` | Every D-Thing rule and the device's state as pure functions: CC bands, step orders, Multistep cursor, swing/microtiming offsets, transport state (observed / commanded / predicted), LCD text, program storage, connection status. No Max calls. | both |
 | `panel.js` | The jsui: draws the panel (mgraphics), mouse/wheel input, LiveAPI transport + tempo observers, messages to the patcher. | `dthing_panel.js` |
 | `engine.js` | The APP sequencer: scheduler-thread step timing from the 40-tick metro, notes out through `[pipe]`. | `dthing_engine.js` |
 

@@ -71,6 +71,7 @@ INT/EXT and RUN off, or with Sync off.
 | Black-key notes | DOC and FW read disagree | Send C#; does the DFAM advance? |
 | What Live sends when starting mid-song (Start vs SPP+Continue) | Live behaviour, not documented here; SPP is ignored by the unit anyway | Watch the unit's step after Live starts from bar 5 |
 | Predicted step vs the real step | No feedback exists; alignment depends on the DFAM/D-Thing step-1 alignment | Watch the DFAM's step LEDs against the panel |
+| NOT CONNECTED overlay: `[midiinfo]` inside Live lists the real CoreMIDI outputs, names match Live's MIDI To names | Built and tested in node/simulators only | Load in Live; unplug the DOREMiDi, wait 2 s |
 | jsui panel, Blob parameter, tempo-relative metro inside Live | Built and tested in node/simulators only | Load the device in Live |
 | Unit flag at FW RAM 0x010E (gates Stop/Continue) | Unidentified | — |
 | Play as Keys | Removed in fw 1.7; deliberately not exposed | — |

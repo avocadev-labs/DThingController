@@ -494,6 +494,32 @@ function lcdLines(v) {
     return [row1, row2];
 }
 
+// ------------------------------------------------------------------ connection (is the unit reachable?)
+// The D-Thing is DIN-in only and never answers, so "connected" can only mean "the path to it exists": the shared
+// DOREMiDi cable is plugged in, this track sends to it, and Avocado MIDI Hub (when in use) has it assigned to D-Thing.
+// A switched-off unit on a plugged-in cable can't be told apart from a working one.
+var CABLE_PORT = /^doremidi(?!.*umh)/i;               // the shared cable; DOREMiDi UMH hub ports are other interfaces
+var DTHING_PORT = /^d[\s-]?thing\b/i;                  // Avocado MIDI Hub's port for the cable assigned to D-Thing
+var IDENTITY_PORT = /^(d[\s-]?thing|syntrx ii|db-?01)\b/i; // Hub ports of the instruments that share the cable
+var NO_ROUTE = /^(no output)?$/i;
+
+/**
+ * Decides whether the D-Thing can be reached from this track.
+ * @param ports  MIDI output port names from [midiinfo]; null (or empty: Max listed nothing) = not known yet
+ * @param route  the track's MIDI To display name; null = not reported yet
+ * @return {known: false} while either input is missing, else {known: true, ok, reason} (reason "" when ok)
+ */
+function connectionStatus(ports, route) {
+    if (!ports || !ports.length || route === null || route === undefined) return {known: false};
+    var has = function (re) { return ports.some(function (p) { return re.test(p); }); };
+    var reason = "";
+    if (!has(CABLE_PORT)) reason = "NO DOREMiDi";
+    else if (NO_ROUTE.test(route)) reason = "NO MIDI TO";
+    else if (!CABLE_PORT.test(route) && !DTHING_PORT.test(route)) reason = "MIDI TO ELSEWHERE";
+    else if (has(IDENTITY_PORT) && !has(DTHING_PORT)) reason = "CABLE ASSIGNED ELSEWHERE";
+    return {known: true, ok: reason === "", reason: reason};
+}
+
 /**
  * How trustworthy the lit step is, shown next to the order strip.
  * @param v  {seq, source, state}
@@ -516,6 +542,7 @@ if (typeof module !== "undefined") {
         unitStepsPerBeat: unitStepsPerBeat, createTransport: createTransport, observeTransport: observeTransport,
         commandTransport: commandTransport, expireTransport: expireTransport, setTransportRate: setTransportRate,
         transportState: transportState, lampState: lampState, predictedSlot: predictedSlot, noteInfo: noteInfo,
-        lcdLines: lcdLines, stepConfidence: stepConfidence, unitOrder: unitOrder, lengthSteps: lengthSteps
+        lcdLines: lcdLines, stepConfidence: stepConfidence, connectionStatus: connectionStatus, unitOrder: unitOrder,
+        lengthSteps: lengthSteps
     };
 }

@@ -26,14 +26,16 @@ function routeName(raw) {
 function statusFor(name) {
     if (/doremidi/i.test(name)) return [true, "MIDI To: " + name];
     // Avocado MIDI Hub publishes the DOREMiDi cable under its assigned instrument's name.
-    if (/syntrx/i.test(name)) return [true, "MIDI To: " + name + " (Hub > DOREMiDi)"];
+    if (/^d[\s-]?thing\b/i.test(name)) return [true, "MIDI To: " + name + " (Hub > DOREMiDi)"];
     if (name === "" || /^no output$/i.test(name)) return [false, "MIDI To: none - set it to DOREMiDi"];
     return [false, "MIDI To: " + name + " - unit is on DOREMiDi"];
 }
 
 function report() {
     if (!trackApi) return;
-    var status = statusFor(routeName(trackApi.get("output_routing_type")));
+    var name = routeName(trackApi.get("output_routing_type"));
+    var status = statusFor(name);
+    outlet(0, "routename", name);                       // raw, for the panel's connection check
     outlet(0, "midito", status[0] ? 1 : 0, status[1]);  // the panel colours it green (ok) or amber
 }
 
