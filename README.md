@@ -8,10 +8,10 @@ LCD, eight step keys, LENGTH / PATTERN / CLOCK knobs and the Clock switch. The u
 |---|---|
 | `scripts/test.sh` | rebuild + patcher simulator (bytes per path) + JS checks (model, APP sequencer, panel) |
 | `scripts/install.sh` | rebuild + copy to User Library › Presets › MIDI Effects › Max MIDI Effect › D-Thing |
-| `node tests/render_preview.js` | draws the panel in a few states to `build/preview-*.png` (no Max needed) |
+| `node tests/render_preview.js` | draws the panel in a few states and the PERF window to `build/preview-*.png` (no Max needed) |
 
 Edit `device/build_device.py` and `device/js/*.js`. Never edit the generated `D-Thing.maxpat` / `.amxd` /
-`dthing_panel.js` / `dthing_engine.js`. What the unit can do over MIDI and what it can't:
+`dthing_panel.js` / `dthing_engine.js` / `dthing_perf.js` / `dthing_perf.maxpat`. What the unit can do over MIDI and what it can't:
 [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Design notes: [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Setup in Live
@@ -33,6 +33,10 @@ Edit `device/build_device.py` and `device/js/*.js`. Never edit the generated `D-
   CCs and, in MIDI Clock, restarts the unit on Live's next bar, or stops it at once while Live is stopped), Live's
   **bar.beat**, the lit **STEP n/8**, and the **UNIT** state word. Colours: red = playing/sent, green = confirmed/on,
   amber = pending, ember = paused, grey = off; a **hollow outline = assumed** (the unit never reports back).
+- **PERF VIEW** (bottom of the strip): opens a floating window with big BPM, pattern / length / clock, bar.beat, eight
+  step lights (filled = sent, ring = predicted) and the transport + unit state, readable from a distance. Click again to
+  bring it to the front; Shift-click or its CLOSE key closes it. Open/closed is saved with the set, so it reopens on
+  load (closing it with the window's own close button leaves it set to reopen).
 - **Order strip**: one cycle of the step order, with the current position lit, and a label saying how sure the light
   is (PREDICTED / SENT / UNIT CLOCK / READY).
 - **Step keys 1–8**: PLAY page = play that step (MIDI Mode note). LED + red cap = current step (bright = really sent,

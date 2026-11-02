@@ -456,6 +456,50 @@ d.ctx.onresize();
 d.paint();
 check(d.ctx.offscreen === 2, "a resize redraws the shell cache");
 
+// PERF window: opened through the stored PERF VIEW parameter, fed only on change, reopened after a reload.
+d = panel();
+d.frame();
+d.out.length = 0;
+d.ctx.onclick(...at("perf"), 1, 0, 0, 0, 0, 0);
+check(has(d, ["perfview", 1]) && !msgs(d).some(x => x[0] === "perfwin"), "PERF VIEW key sets its parameter first");
+d.out.length = 0;
+d.ctx.param("perfview", 1);
+const order = msgs(d).filter(x => x[0] === "perf" || x[0] === "perfwin").map(x => x[0] + " " + x[1]);
+check(same(order.slice(0, 3), ["perf prepare", "perfwin open", "perf state"]), `float flags, open, then fill: ${order}`);
+const sent = JSON.parse(msgs(d).find(x => x[1] === "state")[2]);
+check(sent.bpm === "120.0" && sent.pattern === "NORMAL" && sent.steps.length === 8 && sent.unit === "STOPPED",
+    "the window gets BPM, pattern, steps and unit state");
+d.out.length = 0;
+d.frame();
+check(!msgs(d).some(x => x[0] === "perf"), "nothing changed: nothing re-sent");
+d.ctx.param("pattern", 2);
+check(msgs(d).some(x => x[0] === "perf" && /BOUNCE/.test(x[2])), "a change is sent at once");
+d.out.length = 0;
+d.ctx.onclick(...at("perf"), 1, 0, 1, 0, 0, 0);
+check(has(d, ["perfview", 0]), "Shift-click closes it");
+d.ctx.param("perfview", 0);
+check(has(d, ["perfwin", "close"]), "PERF VIEW off closes the window");
+d2 = load(path.join(ROOT, "device", "dthing_panel.js"));
+d2.ctx.param("perfview", 1);       // recalled with the set before Live is ready
+check(!msgs(d2).some(x => x[0] === "perfwin"), "recalled PERF VIEW waits for Live");
+d2.ctx.bang();
+check(has(d2, ["perfwin", "open"]), "and reopens the window after a reload");
+
+const w = load(path.join(ROOT, "device", "dthing_perf.js"), {width: 560, height: 280});
+check(w.paint().texts.indexOf("WAITING FOR THE D-THING PANEL") >= 0, "PERF window before any state");
+w.ctx.state(JSON.stringify(Object.assign({}, sent, {step: 2, sure: 0, live: "playing", word: "PLAYING", unit: "RUNNING",
+    unitTone: "playing", bar: "3.2", conf: "PREDICTED"})));
+let wt = w.paint();
+check(["120.0", "NORMAL", "3.2", "UNIT RUNNING (ASSUMED)", "PLAYING"].every(x => wt.texts.indexOf(x) >= 0),
+    "PERF window: big BPM, pattern, bar.beat, transport, unit state");
+check(smallestFont(wt) >= 12, "PERF window text is 12 px or larger");
+w.ctx.state("{not json");
+check(w.paint().texts.indexOf("120.0") >= 0, "a malformed message keeps the last picture");
+w.ctx.state(JSON.stringify(Object.assign({}, sent, {offline: "NO DOREMiDi"})));
+check(w.paint().texts.indexOf("NOT CONNECTED · NO DOREMiDi") >= 0, "PERF window greys when the unit can't be reached");
+w.ctx.onclick(500, 20);
+check(w.out.some(o => o[1] === "close"), "its CLOSE key asks the device to close it");
+
 // ------------------------------------------------------------------ panel: connection overlay
 function scan(dev, names) {
     dev.ctx.ports("clear");

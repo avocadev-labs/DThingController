@@ -1,11 +1,13 @@
 // panel.js — the D-Thing hardware panel (jsui, mgraphics). Draws the unit, turns clicks into parameter changes,
 // CCs and step notes, and observes Live's transport, which is the device's ONE transport state: Live's MIDI Sync turns
 // it into MIDI Start/Continue/Stop for the unit. The unit has no MIDI out, so its own state is shown as assumed.
-// build_device.py prepends model.js. Inlet messages come from the patcher (see build_device.py); outlet 0 sends
+// build_device.py prepends model.js and draw.js. Inlet messages come from the patcher (see build_device.py); outlet 0 sends
 //   length|pattern|clock|source|channel <index>   -> the hidden Live parameters (which echo back here)
 //   link|follow|seq|swing <0|1>                   -> the SYNC BPM / SYNC RUN / APP SEQ / SWING parameters (echo back)
 //   cc <num> <value> / note <pitch> / resend      -> the MIDI builders
 //   engine <message…>                             -> the APP sequencer
+//   perfview <0|1> / perfwin open|close           -> the stored PERF VIEW parameter / [pcontrol] for the PERF window
+//   perf prepare | perf state <json>              -> the PERF window (float flags before opening; what it shows)
 // Connection inputs: "ports clear|append <name>|done" ([midiinfo], polled) and "routename <name>" (dthing_route.js).
 // Drawing: only on change. A frame task polls Live's song position (fast while playing, slow when idle) and repaints
 // only when what is shown changed or something is animating; the static shell is cached as a 2x image.
@@ -26,7 +28,6 @@ var PRESS_MS = 140;
 var FLASH_MS = 220;
 var MESSAGE_MS = 1600;
 var FONT_BUMP = 3;      // every label three points above its design size, for legibility at Live's device height
-var MIN_TEXT = 8.5;     // readability floor (px): longer labels are cut with "…", never set smaller
 var PULSE_BEATS = 0.35; // the RUN pulse and CLK light settle after this part of a beat
 var KNOB_DRAG_PX = 14;  // vertical pixels per option when dragging a knob
 var OFFLINE_DIM = [0.20, 0.20, 0.22, 0.48]; // grey wash over the panel while the unit can't be reached
@@ -81,14 +82,14 @@ var state = {
     flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false,
     ports: null, portScan: null, routeName: null, // connection inputs; null = not reported yet
     paramSeen: {}, legacy: null, // program fields echoed by their Live parameter; an older set's values to push
-    shownKey: "", animating: false, hitsKey: null  // redraw bookkeeping
+    shownKey: "", animating: false, hitsKey: null, // redraw bookkeeping
+    perfOpen: 0, perfSent: ""  // PERF VIEW parameter (stored with the set) and the last state sent to the window
 };
 var program = defaultProgram();
 var transport = createTransport();
 var song = null;
 var apis = [];
 var frameTask = null;
-var gfx = mgraphics;    // drawing target: the jsui, or the offscreen shell image while it is cached
 var shell = null;       // {k, image}: the cached static shell
 var hits = [];
 var collectHits = true;
@@ -113,6 +114,7 @@ function bang() {
     frameTask.repeat();
     sendEngineAll();
     pushLegacyProgram();
+    if (state.perfOpen) openPerf();
 }
 
 function observe(property, callback) {
@@ -171,6 +173,7 @@ function frame() {
     }
     state.animating = rate > 0;
     setFrameInterval(rate || (transport.playing ? FRAME_MS : IDLE_MS));
+    sendPerf(false);
 }
 
 function setFrameInterval(ms) {
@@ -235,7 +238,9 @@ function param(name, value) {
     else if (name === "clock") setClock(value);
     else if (name === "source") state.source = value;
     else if (name === "channel") state.channel = value;
+    else if (name === "perfview") setPerfView(value);
     mgraphics.redraw();
+    sendPerf(false);
 }
 
 // SYNC BPM / SYNC RUN / APP SEQ / SWING: the Live parameter is the source of truth; the program keeps a copy.
@@ -256,6 +261,51 @@ function pushLegacyProgram() {
     if (!state.legacy) return;
     for (var i = 0; i < PARAM_FIELDS.length; i++) send(PARAM_FIELDS[i], state.legacy[PARAM_FIELDS[i]]);
     state.legacy = null;
+}
+
+// ------------------------------------------------------------------ PERF window
+
+// PERF VIEW is a stored parameter, so a window open when the set was saved (or the device reloaded) opens again.
+function setPerfView(value) {
+    state.perfOpen = value ? 1 : 0;
+    if (!state.ready) return;   // bang() opens it once Live has loaded
+    if (state.perfOpen) openPerf();
+    else send("perfwin", "close");
+}
+
+/** Sets the window's float flags (before it opens, so Live stays full-screen), opens it, and fills it at once. */
+function openPerf() {
+    send("perf", "prepare");
+    send("perfwin", "open");
+    sendPerf(true);
+}
+
+/** What the PERF window shows; it draws only this (no Live access of its own). */
+function perfState() {
+    var cur = currentStep();
+    var conn = connectionStatus(state.ports, state.routeName);
+    var unit = unitState(transport, state.source);
+    var steps = [];
+    for (var s = 0; s < STEP_COUNT; s++) steps.push(stepInPattern(s) ? 1 : 0);
+    return {
+        bpm: state.source === 0 ? formatTempo(state.tempo) : "", link: program.link, live: liveTone(transport),
+        word: liveWord(), pattern: PATTERN_NAMES[state.pattern],
+        length: state.pattern === CUSTOM_PATTERN && !program.seq ? "C" : state.length,
+        clock: CLOCK_LABELS[state.clock], source: SOURCES[state.source],
+        bar: transport.known ? barBeat(transport.songTime, state.sigNum, state.sigDen) : "-.-",
+        unit: unit.word, unitTone: unit.tone, steps: steps, step: cur.step, sure: cur.sure ? 1 : 0,
+        conf: stepConfidence({seq: program.seq, source: state.source, state: transportState(transport)}),
+        seq: program.seq, swing: program.swing, offline: conn.known && !conn.ok ? conn.reason : ""
+    };
+}
+
+/** Sends the PERF window its state when it changed (force: always), only while it is open. */
+function sendPerf(force) {
+    if (!state.perfOpen || !state.ready) return;
+    var json = JSON.stringify(perfState());
+    if (!force && json === state.perfSent) return;
+    state.perfSent = json;
+    send("perf", "state", json);
 }
 
 function setLength(i) {
@@ -373,9 +423,10 @@ function anything() {
 
 // ================================================================== derived view state
 
-function transportWord() {
-    var s = transportState(transport);
-    return {playing: "PLAYING", paused: "PAUSED", stopped: "STOPPED", unknown: "WAITING"}[s];
+/** Live's transport as one word: a RUN command still waiting for Live, else the observed state. */
+function liveWord() {
+    if (transport.pending) return transport.pending.cmd === "stop" ? "STOPPING" : "STARTING";
+    return {playing: "PLAYING", paused: "PAUSED", stopped: "STOPPED", unknown: "WAITING"}[transportState(transport)];
 }
 
 // The lit step and how sure we are of it.
@@ -403,88 +454,11 @@ function lcdView() {
     };
 }
 
-// ================================================================== drawing helpers
-
-function setc(c, alpha) {
-    gfx.set_source_rgba(c[0], c[1], c[2], (c[3] === undefined ? 1 : c[3]) * (alpha === undefined ? 1 : alpha));
-}
-
-function mix(a, b, k) {
-    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, 1];
-}
-
-function linear(x1, y1, x2, y2, stops) {
-    var p = gfx.pattern_create_linear(x1, y1, x2, y2);
-    for (var i = 0; i < stops.length; i++) {
-        var c = stops[i][1];
-        p.add_color_stop_rgba(stops[i][0], c[0], c[1], c[2], c[3] === undefined ? 1 : c[3]);
-    }
-    gfx.set_source(p);
-}
-
-function radial(cx, cy, r0, r1, stops) {
-    var p = gfx.pattern_create_radial(cx, cy, r0, cx, cy, r1);
-    for (var i = 0; i < stops.length; i++) {
-        var c = stops[i][1];
-        p.add_color_stop_rgba(stops[i][0], c[0], c[1], c[2], c[3] === undefined ? 1 : c[3]);
-    }
-    gfx.set_source(p);
-}
-
-function roundRect(x, y, w, h, r) {
-    gfx.rectangle_rounded(x, y, w, h, r * 2, r * 2);
-}
-
-function circle(cx, cy, r) {
-    gfx.ellipse(cx - r, cy - r, r * 2, r * 2);
-}
-
-/**
- * Draws one label at its design size + FONT_BUMP, never below MIN_TEXT; a label wider than maxW (optional) is cut
- * with "…" so it never runs into its neighbour.
- * @return the drawn width
- */
-function text(str, x, y, size, color, align, font, maxW) {
-    var g = gfx;
-    g.select_font_face(font || "Arial Bold");
-    g.set_font_size(Math.max(MIN_TEXT, size + FONT_BUMP));
-    str = elideText(str, maxW, function (s) { return g.text_measure(s)[0]; });
-    var w = g.text_measure(str)[0];
-    setc(color);
-    g.move_to(align === "center" ? x - w / 2 : align === "right" ? x - w : x, y);
-    g.show_text(str);
-    return w;
-}
-
-function glow(cx, cy, r, color, strength) {
-    radial(cx, cy, 0, r, [[0, [color[0], color[1], color[2], 0.55 * strength]],
-        [0.45, [color[0], color[1], color[2], 0.22 * strength]], [1, [color[0], color[1], color[2], 0]]]);
-    circle(cx, cy, r);
-    gfx.fill();
-}
+// ================================================================== drawing helpers (the rest are in draw.js)
 
 // Hit rects are in design coordinates, so they only need rebuilding when the layout itself changes (see paint).
 function hit(id, x, y, w, h, arg) {
     if (collectHits) hits.push({id: id, x: x, y: y, w: w, h: h, arg: arg});
-}
-
-function led(cx, cy, r, color, on) {
-    if (on > 0) glow(cx, cy, r * 3.2, color, on);
-    radial(cx - r * 0.3, cy - r * 0.3, 0, r * 1.4, [[0, on > 0 ? mix(color, C.white, 0.55) : [0.22, 0.22, 0.24, 1]],
-        [1, on > 0 ? mix(color, [0, 0, 0, 1], 1 - on * 0.85) : [0.07, 0.07, 0.08, 1]]]);
-    circle(cx, cy, r);
-    gfx.fill();
-}
-
-// "Assumed": the unit can't confirm it, so the state is drawn as an outline of its colour, never filled.
-function hollow(x, y, w, h, color) {
-    setc(color, 0.12);
-    roundRect(x, y, w, h, h / 2);
-    gfx.fill();
-    setc(color);
-    gfx.set_line_width(1.4);
-    roundRect(x + 0.7, y + 0.7, w - 1.4, h - 1.4, h / 2 - 0.7);
-    gfx.stroke();
 }
 
 // A rubber/plastic key with an optional lit colour. pressed shifts it down like a real cap.
@@ -621,8 +595,7 @@ function drawRun(t) {
 
     var x = TRANSPORT_X, w = TRANSPORT_W;
     var tone = PERF_STYLE[liveTone(transport)];
-    text(lamp.lamp === "pending" ? (transport.pending.cmd === "stop" ? "STOPPING" : "STARTING") : transportWord(), x, 56, 9,
-        lamp.lamp === "off" ? C.engrave : tone, "left", null, w);
+    text(liveWord(), x, 56, 9, lamp.lamp === "off" ? C.engrave : tone, "left", null, w);
     text(lamp.source === "commanded" ? "SENT · WAITING" : lamp.source === "observed" ? "LIVE · OBSERVED"
         : "NO TRANSPORT YET", x, 68, 5.5, C.dim, "left", null, w);
     if (transport.warning) text(transport.warning, x, 80, 5.5, C.amber, "left", null, w);
@@ -723,6 +696,10 @@ function drawStrip(t) {
     var unit = unitState(transport, state.source);
     hollow(x, 94, w, 22, PERF_STYLE[unit.tone]);
     text("UNIT " + unit.word, x + w / 2, 109.5, 9, PERF_STYLE[unit.tone], "center", null, w - 8);
+
+    key(x, 136, w, SYNC_KEY_H, state.perfOpen ? "PERF VIEW · OPEN" : "PERF VIEW", {lit: state.perfOpen, color: C.green,
+        pressed: pressed("perf", t)});
+    hit("perf", x, 136, w, SYNC_KEY_H);
 }
 
 /** RESYNC: the unit restarts on Live's next bar line while playing, or is stopped at once while Live is stopped. */
@@ -1054,6 +1031,13 @@ function pressRun(shift) {
     song.call(cmd === "stop" ? "stop_playing" : cmd === "continue" ? "continue_playing" : "start_playing");
 }
 
+// PERF VIEW: click opens the window (or brings it to the front); Shift/Alt-click or its CLOSE key closes it.
+function pressPerf(close) {
+    if (close) send("perfview", 0);
+    else if (state.perfOpen) openPerf();
+    else send("perfview", 1);
+}
+
 function pressStep(s) {
     if (state.page === "custom") {
         customAppend(program, s);
@@ -1126,6 +1110,9 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
     } else if (h.id === "realign") {
         state.pressAt.realign = t;
         startRealign();
+    } else if (h.id === "perf") {
+        state.pressAt.perf = t;
+        pressPerf(shift || option);
     } else if (h.id === "seq") {
         state.pressAt.seq = t;
         toggleProgramParam("seq");

@@ -47,7 +47,7 @@ params = {b["varname"]: b["saved_attribute_attributes"]["valueof"] for b in BOXE
 longnames = [v["parameter_longname"] for v in params.values()]
 check(len(longnames) == len(set(longnames)), f"{len(longnames)} parameter longnames are unique")
 expected = {"Length", "Pattern", "Clock", "ClockSource", "Channel", "Resend", "Program"} | {f"Step{i}" for i in range(1, 9)}
-expected |= {"SyncBPM", "SyncRun", "AppSeq", "Swing"}
+expected |= {"SyncBPM", "SyncRun", "AppSeq", "Swing", "PerfView"}
 check(set(params) == expected, f"every earlier parameter is kept, plus Program and the four toggles: {sorted(params)}")
 for name, initial in (("SyncBPM", 1), ("SyncRun", 1), ("AppSeq", 0), ("Swing", 0)):
     v = params[name]
@@ -75,7 +75,8 @@ presented = [b for b in BOXES.values() if b.get("presentation")]
 check(len(presented) == 1 and presented[0]["maxclass"] == "jsui", "the jsui panel is the only presentation object")
 check(presented[0]["presentation_rect"] == [0, 0, PATCHER["devicewidth"], 169], "panel fills the device (169 px tall)")
 check(BOXES[PANEL]["filename"] == "dthing_panel.js", "panel loads the generated dthing_panel.js")
-for name in ("dthing_panel.js", "dthing_engine.js"):
+check(params["PerfView"]["parameter_invisible"] == 1, "PERF VIEW is Stored Only (UI state, reopens with the set)")
+for name in ("dthing_panel.js", "dthing_engine.js", "dthing_perf.js"):
     with open(os.path.join(DEVICE, name), "rb") as f:
         data = f.read()
     check(all(c < 128 for c in data), f"{name} is plain ASCII")
@@ -90,6 +91,8 @@ class Sim:
         self.state = {}
         self.panel = []      # messages the jsui received
         self.engine = []     # messages the APP sequencer js received
+        self.perfwin = []    # messages [pcontrol] received
+        self.perf = []       # (inlet, message) the PERF window abstraction received
 
     def emit(self, oid, outlet, value):
         for l in LINES:
@@ -114,6 +117,10 @@ class Sim:
             self.emit(oid, 0, int(text) if text.lstrip("-").isdigit() else text)
         elif cls != "newobj":
             return
+        elif text == "pcontrol":
+            self.perfwin.append(v)
+        elif text == "dthing_perf":
+            self.perf.append((inlet, v))
         elif text.startswith("js dthing_engine"):
             self.engine.append(v)
         elif text.startswith("js "):
@@ -275,6 +282,36 @@ for name, field in (("SyncBPM", "link"), ("SyncRun", "follow"), ("AppSeq", "seq"
     check(sim.panel == [["param", field, want]] and sim.state[by_varname(name)]["v"] == want and sim.sent == [],
           f"panel '{field}' sets {name}, which echoes 'param {field}' and sends nothing")
     check(param(ready(), name, 1).panel == [["param", field, 1]], f"automation of {name} reaches the panel")
+
+# ------------------------------------------------------------------ PERF window
+sim = panel_says(ready(), "perfview", 1)
+check(sim.panel == [["param", "perfview", 1]] and sim.sent == [], "panel 'perfview 1' sets PerfView, echoed to the panel")
+check(panel_says(ready(), "perfwin", "open").perfwin == ["open"], "panel 'perfwin open' reaches [pcontrol]")
+pc = by_text("pcontrol")[0]
+perf_box = by_text("dthing_perf")[0]
+check(any(l["source"] == [pc, 0] and l["destination"] == [perf_box, 0] for l in LINES), "[pcontrol] drives the PERF window")
+sim = panel_says(ready(), "perf", "state", "{}")
+check(sim.perf == [(1, ["state", "{}"])], f"panel 'perf state …' reaches the window's data inlet: {sim.perf}")
+sim = param(ready(), "PerfView", 1)
+sim.panel.clear()
+sim.emit(perf_box, 0, "close")
+check(sim.panel == [["param", "perfview", 0]], "the window's CLOSE key turns PERF VIEW off")
+with open(os.path.join(DEVICE, "dthing_perf.maxpat")) as f:
+    PERF = json.load(f)["patcher"]
+pb = {b["box"]["id"]: b["box"] for b in PERF["boxes"]}
+pl = [l["patchline"] for l in PERF["lines"]]
+inlets = sorted((b for b in pb.values() if b["maxclass"] == "inlet"), key=lambda b: b["patching_rect"][0])
+check(len(inlets) == 2 and sum(b["maxclass"] == "outlet" for b in pb.values()) == 1, "PERF abstraction: 2 inlets, 1 outlet")
+flags = next(b for b in pb.values() if b.get("text", "").startswith("window flags"))
+check("window flags float" in flags["text"] and flags["text"].endswith("window exec")
+      and any(l["source"][0] == flags["id"] and pb[l["destination"][0]].get("text") == "thispatcher" for l in pl),
+      "'prepare' floats the window (thispatcher) before it opens")
+pjsui = next(b for b in pb.values() if b["maxclass"] == "jsui")
+check(pjsui["filename"] == "dthing_perf.js" and PERF["openinpresentation"] == 1 and pjsui["presentation"] == 1,
+      "PERF window shows only its jsui (dthing_perf.js)")
+with open(os.path.join(ROOT, "scripts", "install.sh")) as f:
+    install = f.read()
+check("dthing_perf.maxpat" in install and "dthing_perf.js" in install, "install copies the PERF window files")
 
 # ------------------------------------------------------------------ connection poll
 poll = by_prefix("metro 2000")

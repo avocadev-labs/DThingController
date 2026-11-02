@@ -54,4 +54,11 @@
   the shown state changes (`shownKey`) or something animates (press, flash, pending blink, beat pulse); events repaint
   directly. The static shell is drawn once into a 2x offscreen image (`MGraphics` + `Image`); hit rects are rebuilt
   only when the page or clock source changes. Same look and behaviour, a fraction of the main-thread paints.
+- **PERF window = an abstraction opened with [pcontrol], fed by the panel.** `dthing_perf.maxpat` sits next to the
+  .amxd (like the scripts) and is instantiated inside the device, so a reload recreates it with the device and multiple
+  instances never share send names. Its jsui has no Live access: the panel sends "perf state <json>" only when the
+  shown state changed. "perf prepare" sends `window flags float` + `window exec` to its [thispatcher] before
+  [pcontrol] opens it, so Live stays full-screen. Open/closed is the Stored-only PERF VIEW parameter: an open window
+  reopens after load or reload (once Live is ready). The window's own close button can't be observed, so only its
+  CLOSE key (or Shift-click on PERF VIEW) clears that. Not yet tried in Live (**[U]**: float + reload behaviour).
 

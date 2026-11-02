@@ -1,4 +1,4 @@
-// render_preview.js — draws the panel in a few states to build/preview-*.svg (+ .png via Quick Look when available),
+// render_preview.js — draws the panel in a few states (and the PERF window) to build/preview-*.svg (+ .png via Quick Look when available),
 // so the jsui can be looked at without Max. Usage: node tests/render_preview.js
 "use strict";
 const fs = require("fs");
@@ -26,11 +26,28 @@ function shot(name, setup) {
     dev.ctx.midito(1, "MIDI To: DOREMiDi");
     setup(dev);
     dev.frame();
+    save(name, dev.paint().svg(), 172);
+    return dev;
+}
+
+// The PERF window, fed the panel's own state message.
+function perfShot(name, panelDev) {
+    panelDev.ctx.param("perfview", 1);
+    const json = panelDev.out.map(o => o.slice(1)).filter(m => m[0] === "perf" && m[1] === "state").pop()[2];
+    const win = load(path.join(ROOT, "device", "dthing_perf.js"), {width: 560, height: 280});
+    win.g.canvas = [560, 560];
+    win.ctx.state(json);
+    save(name, win.paint().svg(), 284, 560);
+}
+
+/** Writes build/preview-<name>.svg and, via Quick Look, a PNG cropped to the drawing (height × width). */
+function save(name, svgText, height, width) {
+    width = width || SIZE;
     const svg = path.join(OUT, `preview-${name}.svg`);
-    fs.writeFileSync(svg, dev.paint().svg());
+    fs.writeFileSync(svg, svgText);
     try {
-        execFileSync("qlmanage", ["-t", "-s", String(SIZE * ZOOM), "-o", OUT, svg], {stdio: "ignore"});
-        execFileSync("sips", ["-c", String(172 * ZOOM), String(SIZE * ZOOM), `${svg}.png`,
+        execFileSync("qlmanage", ["-t", "-s", String(width * ZOOM), "-o", OUT, svg], {stdio: "ignore"});
+        execFileSync("sips", ["-c", String(height * ZOOM), String(width * ZOOM), `${svg}.png`,
             "--out", path.join(OUT, `preview-${name}.png`)], {stdio: "ignore"});
         fs.unlinkSync(`${svg}.png`);
     } catch (e) {
@@ -59,11 +76,11 @@ shot("assigned-elsewhere", dev => {
     dev.ctx.routename("DOREMiDi");
     ports(dev, ["Fireface UCX II", "DOREMiDi", "SYNTRX II"]);
 });
-shot("playing", dev => {
+perfShot("perf-window", shot("playing", dev => {
     startPlaying(dev, 5.1);
     dev.ctx.param("clock", 4);
     dev.ctx.param("pattern", 2);
-});
+}));
 shot("paused", dev => {
     startPlaying(dev, 9.5);
     dev.frame();
