@@ -27,7 +27,7 @@ var REPEAT_MAX = 8;
 var CUSTOM_MAX = 16;
 var GRID_PER_BEAT = 12;                                       // APP sequencer metro grid (40 ticks)
 var PENDING_TIMEOUT_MS = 800;                                 // a RUN command Live hasn't confirmed by then failed
-var PROGRAM_VERSION = 1;
+var PROGRAM_VERSION = 2;           // 2 added link + follow (SYNC BPM / SYNC RUN); version 1 still loads
 var LCD_COLS = 20;
 
 function range(n) {
@@ -60,6 +60,8 @@ function toInt(v, fallback) {
 function defaultProgram() {
     return {
         seq: 0,                 // 0 = UNIT runs its own sequencer, 1 = APP sends step notes
+        link: 1,                // SYNC BPM: the tempo readout sets Live's tempo
+        follow: 1,              // SYNC RUN: RUN and the APP sequencer follow Live's transport
         swing: 0,
         ppqn: 24,
         micro: fill(STEP_COUNT, 0),
@@ -82,7 +84,7 @@ function padList(list, n, pad) {
  * @return a flat number list, version first
  */
 function serializeProgram(p) {
-    var out = [PROGRAM_VERSION, p.seq, p.swing, p.ppqn];
+    var out = [PROGRAM_VERSION, p.seq, p.swing, p.ppqn, p.link, p.follow];
     out = out.concat(p.micro, p.repeat, [p.custom.length], padList(p.custom, CUSTOM_MAX, -1), p.shuffle);
     out = out.concat(p.saved.micro, p.saved.repeat, [p.saved.custom.length], padList(p.saved.custom, CUSTOM_MAX, -1));
     return out;
@@ -105,8 +107,9 @@ function isPermutation(list) {
 function parseProgram(list) {
     var p = defaultProgram();
     var v = [].concat(list || []).map(function (x) { return toInt(x, 0); });
-    var expected = 4 + 8 + 8 + 1 + CUSTOM_MAX + 8 + 8 + 8 + 1 + CUSTOM_MAX;
-    if (v.length !== expected || v[0] !== PROGRAM_VERSION) return p;
+    var body = 8 + 8 + 1 + CUSTOM_MAX + 8 + 8 + 8 + 1 + CUSTOM_MAX;
+    var head = v[0] === PROGRAM_VERSION ? 6 : v[0] === 1 ? 4 : -1;
+    if (head < 0 || v.length !== head + body) return p;
     var i = 1;
     function take(n) {
         var out = v.slice(i, i + n);
@@ -120,6 +123,10 @@ function parseProgram(list) {
     p.swing = take(1)[0] ? 1 : 0;
     var ppqn = take(1)[0];
     p.ppqn = PPQN_OPTIONS.indexOf(ppqn) >= 0 ? ppqn : 24;
+    if (head === 6) {
+        p.link = take(1)[0] ? 1 : 0;
+        p.follow = take(1)[0] ? 1 : 0;
+    }
     p.micro = take(8).map(function (m) { return clamp(m, -MICRO_MAX, MICRO_MAX); });
     p.repeat = take(8).map(function (r) { return clamp(r, 1, REPEAT_MAX); });
     var customLen = take(1)[0];

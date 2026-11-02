@@ -128,7 +128,7 @@ def to_panel(src, words, x, y, outlet=0):
 panel = box("jsui", 20, 700, W, H, pres=[0, 0, W, H], filename=PANEL_JS, numinlets=1, numoutlets=1, outlettype=[""],
             parameter_enable=1, varname="Program", border=0,
             saved_attribute_attributes=param("Program", "D-Thing Program", 3, extra={"parameter_invisible": 1}))
-panel_route = newobj("route length pattern clock source channel cc note engine resend", 20, 900, 1, 10, w=420)
+panel_route = newobj("route length pattern clock source channel cc note engine resend raw", 20, 900, 1, 11, w=440)
 line(panel, panel_route)
 
 # ================================================================== engine
@@ -145,6 +145,7 @@ open_msg = message("1", 20, 90)
 line(open_delay, open_msg)
 load_gate = newobj("gate 1", 20, 300, 2, 1)
 line(open_msg, load_gate)
+line(panel_route, load_gate, 9, 1)       # "raw <bytes>": Start/Stop for RESYNC, through the same load gate
 sent_split = newobj("t l l", 20, 330, 1, 2)
 line(load_gate, sent_split, 0, 0)
 to_bytes = newobj("iter", 20, 360, 1, 1)

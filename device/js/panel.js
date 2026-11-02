@@ -37,6 +37,11 @@ var C = {
     lcdText: [0.94, 0.97, 1.0, 1], lcdCell: [0.45, 0.60, 1.0, 0.30], lcdBezel: [0.58, 0.60, 0.64, 1], capTop: [0.25, 0.25, 0.27, 1],
     capBottom: [0.12, 0.12, 0.13, 1], warm: [1.0, 0.78, 0.45, 1]
 };
+var SYNC_X = 455;       // SYNC keys under the page keys
+var SYNC_Y = 51;
+var SYNC_H = 10;
+var MIDI_STOP = 0xFC;
+var MIDI_START = 0xFA;
 var TEMPO_DRAG_PX = 3;  // vertical pixels per BPM when dragging the readout
 var MIN_TEMPO = 20;     // Live's tempo range
 var MAX_TEMPO = 999;
@@ -58,7 +63,7 @@ var PAGE_LABELS = ["PLAY", "CUSTOM", "TIMING", "REPEAT", "SETUP"];
 var EDIT_PAGE_KIND = {custom: "custom", timing: "micro", repeat: "repeat"};
 
 var state = {
-    ready: false, length: 8, pattern: 0, clock: CLOCK_NORMAL, source: 0, channel: 1, tempo: 120,
+    realignAt: null, ready: false, length: 8, pattern: 0, clock: CLOCK_NORMAL, source: 0, channel: 1, tempo: 120,
     page: "play", sel: 0, midiTo: {ok: false, text: "MIDI To: waiting for Live"},
     inAt: -1e9, outAt: -1e9, message: "", messageAt: -1e9, lastStep: -1, lastStepAt: -1e9, repeatRun: 1,
     flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false
@@ -101,7 +106,7 @@ function onSong(args) {
 
 /** The BPM readout doubles as Live's tempo control; the D-Thing follows through Live's MIDI clock. */
 function setTempo(bpm) {
-    if (!song) return;
+    if (!song || !program.link) return;
     state.tempo = clamp(Math.round(bpm), MIN_TEMPO, MAX_TEMPO);
     song.set("tempo", state.tempo);
 }
@@ -115,7 +120,9 @@ function onTempo(args) {
 function frame() {
     var t = now();
     if (song) {
-        observeTransport(transport, transport.playing, Number(song.get("current_song_time")[0]));
+        var beat = Number(song.get("current_song_time")[0]);
+        observeTransport(transport, transport.playing, beat);
+        checkRealign(beat);
         // Parked at the top: the next Live start is a MIDI Start (step 1), so the APP sequencer restarts too.
         if (!transport.playing && transport.songTime < 1e-3 && !state.engineAtTop) {
             state.engineAtTop = true;
@@ -133,7 +140,7 @@ function send() {
 
 function sendEngineAll() {
     send.apply(null, ["engine", "prog"].concat(serializeProgram(program)));
-    send("engine", "setup", state.pattern, state.length, state.clock, program.seq);
+    send("engine", "setup", state.pattern, state.length, state.clock, program.seq && program.follow ? 1 : 0);
     send("engine", "tempo", state.tempo);
 }
 
@@ -184,7 +191,7 @@ function setClock(i) {
 }
 
 function afterSetting() {
-    send("engine", "setup", state.pattern, state.length, state.clock, program.seq);
+    send("engine", "setup", state.pattern, state.length, state.clock, program.seq && program.follow ? 1 : 0);
     mgraphics.redraw();
 }
 
@@ -519,6 +526,36 @@ function drawPageKeys(t) {
     text(program.seq ? "app sends step notes" : "unit runs its pattern", x0, y0 + 2 * (h + 4) + 4, 4.8, C.dim, "left");
 }
 
+// SYNC with Live: BPM = the tempo readout sets Live's tempo, RUN = RUN and the APP sequencer follow Live's
+// transport, RESYNC = resend the three CCs and restart the unit on Live's next bar (at once, while stopped).
+function drawSyncKeys(t) {
+    var x = SYNC_X, y = SYNC_Y, h = SYNC_H;
+    var keys = [["link", "SYNC BPM", 43, program.link, C.green], ["follow", "SYNC RUN", 43, program.follow, C.green],
+        ["realign", state.realignAt !== null ? "NEXT BAR" : "RESYNC", 31, state.realignAt !== null, C.amber]];
+    for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        key(x, y, k[2], h, k[1], {lit: k[3] ? 1 : 0, color: k[4], size: 4.4, pressed: pressed(k[0], t)});
+        hit(k[0], x, y, k[2], h);
+        x += k[2] + 3;
+    }
+}
+
+/** RESYNC: the unit restarts on Live's next bar line while playing, or is stopped at once while Live is stopped. */
+function startRealign() {
+    send("resend");
+    if (!song || state.source !== 0) return;   // Start/Stop only reach the unit in MIDI Clock
+    if (!transport.playing) { send("raw", MIDI_STOP); return; }
+    var beat = Number(song.get("current_song_time")[0]);
+    var barBeats = Number(song.get("signature_numerator")[0]) * 4 / Number(song.get("signature_denominator")[0]);
+    state.realignAt = (Math.floor(beat / barBeats) + 1) * barBeats;
+}
+
+function checkRealign(beat) {
+    if (state.realignAt === null) return;
+    if (!transport.playing) state.realignAt = null;
+    else if (beat >= state.realignAt) { send("raw", MIDI_STOP, MIDI_START); state.realignAt = null; }
+}
+
 function drawOrderStrip(t) {
     var x = 158, y = 63, w = 416;
     if (state.page !== "play") return drawEditorBar(t, x, y);
@@ -773,6 +810,7 @@ function paint() {
     drawStatus(t);
     drawLcd(t);
     drawPageKeys(t);
+    drawSyncKeys(t);
     drawOrderStrip(t);
     drawSteps(t);
     drawSourceSwitch(t);
@@ -802,7 +840,7 @@ function setKnob(k, value) {
 }
 
 function pressRun(shift) {
-    if (!song) return;
+    if (!song || !program.follow) return;
     var cmd = transport.playing ? "stop" : shift ? "continue" : "start";
     commandTransport(transport, cmd, now());
     song.call(cmd === "stop" ? "stop_playing" : cmd === "continue" ? "continue_playing" : "start_playing");
@@ -871,6 +909,14 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
         state.pressAt["page" + h.arg] = t;
         state.pressAt["return"] = t;
         state.page = PAGES[h.arg];
+    } else if (h.id === "link" || h.id === "follow") {
+        state.pressAt[h.id] = t;
+        program[h.id] = program[h.id] ? 0 : 1;
+        programChanged();
+        afterSetting();
+    } else if (h.id === "realign") {
+        state.pressAt.realign = t;
+        startRealign();
     } else if (h.id === "seq") {
         state.pressAt.seq = t;
         program.seq = program.seq ? 0 : 1;

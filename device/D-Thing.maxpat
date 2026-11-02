@@ -94,13 +94,14 @@
      "patching_rect": [
       20,
       900,
-      420,
+      440,
       22
      ],
-     "text": "route length pattern clock source channel cc note engine resend",
+     "text": "route length pattern clock source channel cc note engine resend raw",
      "numinlets": 1,
-     "numoutlets": 10,
+     "numoutlets": 11,
      "outlettype": [
+      "",
       "",
       "",
       "",
@@ -1730,6 +1731,18 @@
      "destination": [
       "obj-7",
       0
+     ]
+    }
+   },
+   {
+    "patchline": {
+     "source": [
+      "obj-2",
+      9
+     ],
+     "destination": [
+      "obj-7",
+      1
      ]
     }
    },

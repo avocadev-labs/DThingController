@@ -232,6 +232,10 @@ sim.emit(by_prefix("js dthing_engine"), 0, [64, 120.0])
 check(sim.sent == [0x90, 64, 100, 0x90, 64, 0], "APP sequencer [pitch delay] -> pipe -> E note on + off")
 metro = by_prefix("metro")
 check(BOXES[metro]["text"] == "metro 40 ticks @quantize 40 ticks", "APP metro: 1/12 beat, tempo-relative")
+route = by_prefix("route length pattern")
+check(BOXES[route]["text"].split()[-1] == "raw"
+      and any(l["source"] == [route, 9] and l["destination"] == [by_text("gate 1")[0], 1] for l in LINES),
+      "panel 'raw' bytes (RESYNC Start/Stop) go through the load gate")
 check(any(l["source"][0] == metro and l["destination"][0] == by_prefix("js dthing_engine") for l in LINES),
       "metro drives the APP sequencer")
 check(any(l["destination"][0] == metro and BOXES[l["source"][0]].get("text") == "1" for l in LINES),

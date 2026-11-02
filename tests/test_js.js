@@ -70,6 +70,12 @@ check(same(m.parseProgram([1, 2, 3]), m.defaultProgram()), "a malformed stored p
 const bad = m.serializeProgram(q);
 bad[3] = 7;
 check(m.parseProgram(bad).ppqn === 24, "an invalid PPQN falls back to 24");
+const v1 = m.serializeProgram(q);
+v1.splice(0, 6, 1, v1[1], v1[2], v1[3]);   // a version-1 set: no link/follow fields
+const fromV1 = m.parseProgram(v1);
+check(fromV1.ppqn === q.ppqn && fromV1.link === 1 && fromV1.follow === 1, "version-1 sets load, SYNC BPM/RUN default on");
+const unlinked = Object.assign(m.defaultProgram(), {link: 0, follow: 0});
+check(same(m.parseProgram(m.serializeProgram(unlinked)), unlinked), "SYNC BPM/RUN off survive serialize/parse");
 m.editAction(q, "micro", "save");
 m.editAction(q, "micro", "clear");
 check(q.micro.every(v => v === 0) && q.saved.micro[2] === -30, "Clear zeroes, Save kept the old values");
@@ -319,6 +325,37 @@ check(d.live.tempo === 999 && d.ctx.state.tempo === 999, "clamped at Live's 999 
 d.ctx.state.source = 1;
 d.paint();
 check(!tempoHit(), "with the unit on EXTERNAL/INTERNAL clock the readout is not a tempo control");
+
+// SYNC keys: BPM link, RUN follow, RESYNC (now while stopped, next bar while playing, CCs only off MIDI Clock).
+d = panel();
+const at = id => { const h = d.ctx.hits.find(x => x.id === id);
+    return [(h.x + 3) * d.ctx.view.scale + d.ctx.view.ox, (h.y + 3) * d.ctx.view.scale + d.ctx.view.oy]; };
+const press = id => d.ctx.onclick(...at(id), 1, 0, 0, 0, 0, 0);
+press("link");
+d.paint();
+d.ctx.onwheel(...at("tempo"), 0, 1, 0, 0, 0, 0, 0);
+check(d.ctx.program.link === 0 && d.live.tempo === 120, "SYNC BPM off: the readout no longer changes Live");
+press("follow");
+d.paint();
+d.live.calls.length = 0;
+d.ctx.onclick(38, 60, 1, 0, 0, 0, 0, 0);
+check(d.live.calls.length === 0, "SYNC RUN off: RUN doesn't drive Live");
+check(has(d, ["engine", "setup", d.ctx.state.pattern, d.ctx.state.length, d.ctx.state.clock, 0]), "and the APP sequencer is muted");
+d.out.length = 0;
+press("realign");
+check(has(d, ["resend"]) && has(d, ["raw", 0xFC]), "RESYNC while stopped: resend CCs + Stop at once");
+Object.assign(d.live, {signature_numerator: 4, signature_denominator: 4, current_song_time: 2.5});
+d.live.notify("is_playing", 1);
+d.out.length = 0;
+press("realign");
+d.live.current_song_time = 3.9; d.frame();
+check(!has(d, ["raw", 0xFC, 0xFA]), "RESYNC while playing waits for the bar line");
+d.live.current_song_time = 4.02; d.frame();
+check(has(d, ["raw", 0xFC, 0xFA]), "then Stop + Start on beat 4 (next 4/4 bar)");
+d.ctx.state.source = 2;
+d.out.length = 0;
+press("realign");
+check(has(d, ["resend"]) && !msgs(d).some(x => x[0] === "raw"), "off MIDI Clock: CCs only, no Start/Stop");
 
 console.log(`\n${failures.length ? "FAILED " + failures.length : "ALL PASS"}`);
 process.exit(failures.length ? 1 : 0);
