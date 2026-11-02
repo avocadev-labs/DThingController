@@ -537,20 +537,23 @@ var FLASH_MS = 220;
 var MESSAGE_MS = 1600;
 var KNOB_DRAG_PX = 14;  // vertical pixels per option when dragging a knob
 
+// Taken from the hardware: black anodised case, bright blue backlit 16x2 LCD, red square RUN and round red step
+// caps, black knobs with red pointers. Green/amber/cyan/violet stay only as status colours (OK, sent, warnings, edits).
 var C = {
-    shellTop: [0.165, 0.165, 0.18, 1], shellBottom: [0.085, 0.085, 0.095, 1], edge: [0.30, 0.30, 0.33, 1],
+    shellTop: [0.115, 0.115, 0.125, 1], shellBottom: [0.055, 0.055, 0.06, 1], edge: [0.26, 0.26, 0.28, 1],
     engrave: [0.62, 0.62, 0.66, 1], dim: [0.40, 0.40, 0.44, 1], white: [0.93, 0.93, 0.95, 1],
-    red: [1.0, 0.16, 0.12, 1], redGlow: [1.0, 0.10, 0.05, 1], ember: [0.55, 0.08, 0.05, 1],
+    red: [1.0, 0.22, 0.12, 1], redGlow: [1.0, 0.18, 0.06, 1], ember: [0.55, 0.08, 0.05, 1],
+    capRed: [0.80, 0.22, 0.13, 1], capRedDark: [0.42, 0.08, 0.04, 1],
     amber: [1.0, 0.66, 0.18, 1], green: [0.40, 0.88, 0.48, 1], cyan: [0.30, 0.85, 0.92, 1],
-    violet: [0.72, 0.56, 1.0, 1], lcdTop: [0.05, 0.16, 0.30, 1], lcdBottom: [0.02, 0.08, 0.17, 1],
-    lcdText: [0.80, 0.93, 1.0, 1], lcdCell: [0.20, 0.36, 0.55, 0.22], capTop: [0.25, 0.25, 0.27, 1],
+    violet: [0.72, 0.56, 1.0, 1], lcdTop: [0.20, 0.36, 1.0, 1], lcdBottom: [0.10, 0.22, 0.86, 1],
+    lcdText: [0.94, 0.97, 1.0, 1], lcdCell: [0.45, 0.60, 1.0, 0.30], lcdBezel: [0.58, 0.60, 0.64, 1], capTop: [0.25, 0.25, 0.27, 1],
     capBottom: [0.12, 0.12, 0.13, 1], warm: [1.0, 0.78, 0.45, 1]
 };
 var SWITCH_STEP = 58;   // spacing of the CLOCK SWITCH positions
 var KNOBS = [   // row = CC16/17/18, the parameter each knob drives
-    {id: "length", cc: 16, label: "LENGTH", color: C.amber, cx: 618, count: 8},
-    {id: "pattern", cc: 17, label: "PATTERN", color: C.cyan, cx: 680, count: 7},
-    {id: "clock", cc: 18, label: "CLOCK", color: C.violet, cx: 742, count: 7}
+    {id: "length", cc: 16, label: "LENGTH", color: C.red, cx: 618, count: 8},
+    {id: "pattern", cc: 17, label: "PATTERN", color: C.red, cx: 680, count: 7},
+    {id: "clock", cc: 18, label: "CLOCK", color: C.red, cx: 742, count: 7}
 ];
 var KNOB_Y = 80;
 var KNOB_R = 15;
@@ -907,25 +910,26 @@ function drawRun(t) {
     var pulse = lamp.lamp === "red" ? 0.85 + 0.15 * Math.max(0, 1 - beat * 3) : 0;
     if (lamp.lamp === "red") glow(cx, cy, r * 2.3, C.redGlow, pulse);
     if (lamp.lamp === "ember") glow(cx, cy, r * 1.7, C.ember, 0.6 + 0.2 * Math.sin(t / 600));
-    radial(cx, cy - 2, r - 2, r + 4, [[0, [0.05, 0.05, 0.05, 1]], [1, [0.28, 0.28, 0.30, 1]]]);   // bezel
-    circle(cx, cy, r + 3);
+    var half = r - 4;                                                    // square cap, like the unit's RUN key
+    setc([0, 0, 0, 0.85]);
+    roundRect(cx - half - 3, cy - half - 3, (half + 3) * 2, (half + 3) * 2, 4);   // bezel
     g.fill();
-    var capR = r - 1 - press;
-    var lit = lamp.lamp === "red" ? [mix(C.red, C.white, 0.35), C.red, [0.45, 0.02, 0.0, 1]]
-        : lamp.lamp === "ember" ? [[0.55, 0.12, 0.08, 1], C.ember, [0.18, 0.02, 0.02, 1]]
-        : [[0.30, 0.30, 0.32, 1], [0.16, 0.16, 0.17, 1], [0.07, 0.07, 0.08, 1]];
-    radial(cx - 5, cy - 6 + press, 1, capR * 1.5, [[0, lit[0]], [0.55, lit[1]], [1, lit[2]]]);
-    circle(cx, cy + press, capR);
+    var lit = lamp.lamp === "red" ? [[1.0, 0.86, 0.62, 1], C.red, [0.62, 0.06, 0.02, 1]]
+        : lamp.lamp === "ember" ? [[0.72, 0.20, 0.12, 1], [0.55, 0.10, 0.05, 1], [0.28, 0.04, 0.02, 1]]
+        : [[0.52, 0.12, 0.08, 1], C.capRedDark, [0.20, 0.03, 0.02, 1]];
+    var side = (half - press) * 2;
+    radial(cx, cy + press, 1, half * 1.5, [[0, lit[0]], [0.45, lit[1]], [1, lit[2]]]);
+    roundRect(cx - half + press, cy - half + press * 2, side, side, 3);
     g.fill();
     if (lamp.lamp === "pending") {
         setc(C.amber, 0.5 + 0.5 * Math.sin(t / 70));
         g.set_line_width(2);
-        circle(cx, cy, r + 1.5);
+        roundRect(cx - half - 2, cy - half - 2, (half + 2) * 2, (half + 2) * 2, 4);
         g.stroke();
     }
-    text("RUN", cx, cy + 2.5 + press, 7, lamp.lamp === "red" ? [0.25, 0.02, 0.0, 1] : C.engrave, "center");
     hit("run", cx - r - 3, cy - r - 3, (r + 3) * 2, (r + 3) * 2);
-    text("SHIFT: CONTINUE", cx, cy + r + 11, 4.8, C.dim, "center");
+    text("RUN", cx, cy + half + 11, 6.5, C.white, "center");
+    text("SHIFT: CONTINUE", cx, cy + half + 18, 4.6, C.dim, "center");
 
     var word = transportWord();
     var colour = lamp.lamp === "red" ? C.red : lamp.lamp === "ember" ? [0.85, 0.30, 0.22, 1] : C.engrave;
@@ -966,13 +970,16 @@ function drawStatus(t) {
 function drawLcd(t) {
     var g = mgraphics;
     var x = 158, y = 8, w = 290, h = 48;
-    setc([0, 0, 0, 0.8]);
-    roundRect(x - 3, y - 3, w + 6, h + 6, 4);
+    setc(C.lcdBezel);
+    roundRect(x - 4, y - 4, w + 8, h + 8, 3);
+    g.fill();
+    setc([0, 0, 0, 0.85]);
+    roundRect(x - 1.5, y - 1.5, w + 3, h + 3, 2);
     g.fill();
     linear(x, y, x, y + h, [[0, C.lcdTop], [1, C.lcdBottom]]);
     roundRect(x, y, w, h, 2);
     g.fill();
-    glow(x + w * 0.35, y + h * 0.4, w * 0.5, [0.25, 0.5, 0.9, 1], 0.25);
+    glow(x + w * 0.4, y + h * 0.45, w * 0.55, [0.55, 0.70, 1.0, 1], 0.35);
     var rows = lcdLines(lcdView());
     var cw = 13.6, ch = 18, ox = x + 9, oy = y + 6;
     for (var r = 0; r < 2; r++) {
@@ -982,7 +989,7 @@ function drawLcd(t) {
             g.fill();
             var chr = rows[r].charAt(c);
             if (chr !== " ") {
-                text(chr, ox + c * cw + (cw - 1.6) / 2, oy + r * (ch + 1) + 13.5, 13, [0.55, 0.8, 1, 0.25], "center",
+                text(chr, ox + c * cw + (cw - 1.6) / 2, oy + r * (ch + 1) + 13.5, 13, [0.05, 0.10, 0.45, 0.45], "center",
                     "Menlo Bold");
                 text(chr, ox + c * cw + (cw - 1.6) / 2, oy + r * (ch + 1) + 13, 13, C.lcdText, "center", "Menlo Bold");
             }
@@ -995,7 +1002,7 @@ function drawPageKeys(t) {
     for (var i = 0; i < PAGES.length; i++) {
         var col = i % 3, row = Math.floor(i / 3);
         var x = x0 + col * (w + 3), y = y0 + row * (h + 4);
-        key(x, y, w, h, PAGE_LABELS[i], {lit: state.page === PAGES[i] ? 1 : 0, color: C.amber, size: 5.6,
+        key(x, y, w, h, PAGE_LABELS[i], {lit: state.page === PAGES[i] ? 1 : 0, color: C.red, size: 5.6,
             pressed: pressed("page" + i, t)});
         hit("page", x, y, w, h, i);
     }
@@ -1044,7 +1051,7 @@ function drawEditorBar(t, x, y) {
     for (var i = 0; i < actions.length; i++) {
         var kw = actions[i][0].length * 4.2 + 12;
         var lit = actions[i][1] === "swing" ? program.swing : actions[i][1] === "ppqn" + program.ppqn ? 1 : 0;
-        key(kx, y, kw, 13, actions[i][0], {lit: lit, color: C.amber, size: 5.4, pressed: pressed("act" + i, t)});
+        key(kx, y, kw, 13, actions[i][0], {lit: lit, color: C.red, size: 5.4, pressed: pressed("act" + i, t)});
         hit("action", kx, y, kw, 13, {name: actions[i][1], i: i});
         kx += kw + 4;
     }
@@ -1069,15 +1076,12 @@ function drawSteps(t) {
         var playing = cur.step === s;
         var heat = playing ? (cur.sure ? 1 : 0.62) : flash;
         var sel = state.page !== "play" && state.page !== "setup" && state.sel === s;
-        led(x + STEP_W / 2, STEP_Y + 1, 2.6, C.red, heat > 0 ? heat : stepInPattern(s) ? 0.12 : 0);
-        if (heat > 0) glow(bx + bw / 2, by + bh / 2, bw * 0.95, C.redGlow, heat * 0.7);
-        var color = heat > 0 ? C.red : C.warm;
-        var lit = heat > 0 ? heat : stepInPattern(s) ? 0.16 : 0;
-        key(bx, by, bw, bh, "", {lit: lit, color: color, pressed: pressed("step" + s, t),
-            outline: sel ? C.amber : null});
         var press = pressed("step" + s, t) ? 1 : 0;
-        text(String(s + 1), bx + bw / 2, by + 15 + press, 10, heat > 0.5 ? C.white : C.engrave, "center");
-        text(STEP_NOTE_NAMES[s], bx + bw / 2, by + 25 + press, 5.6, heat > 0.5 ? C.white : C.dim, "center");
+        var inPattern = stepInPattern(s);
+        text(String(s + 1), bx + bw / 2, STEP_Y + 4, 9, inPattern || heat > 0 ? C.white : C.dim, "center");
+        drawStepCap(bx + bw / 2, by + bh / 2 + 3, heat, inPattern, press, sel);
+        text(STEP_NOTE_NAMES[s], bx + bw / 2, by + bh / 2 + 5 + press, 5.6,
+            heat > 0.5 ? [0.35, 0.05, 0.0, 1] : [1, 0.82, 0.76, 0.75], "center");
         if (program.repeat[s] > 1) {
             setc(C.violet);
             roundRect(bx + bw - 11, by - 4, 14, 9, 4);
@@ -1089,6 +1093,28 @@ function drawSteps(t) {
         }
         hit("step", bx, by, bw, bh, s);
         drawUnderStep(s, x, STEP_Y + 43, STEP_W);
+    }
+}
+
+// A round red cap: matte when idle, dimmed outside the pattern, backlit while it is the playing/flashed step.
+function drawStepCap(cx, cy, heat, inPattern, press, sel) {
+    var g = mgraphics;
+    var r = 12;
+    if (heat > 0) glow(cx, cy, r * 2.4, C.redGlow, heat * 0.8);
+    setc([0, 0, 0, 0.6]);
+    circle(cx, cy + 1.5, r + 1);
+    g.fill();
+    var base = inPattern ? C.capRed : mix(C.capRed, C.capRedDark, 0.7);
+    var top = heat > 0 ? mix(mix(base, C.white, 0.25), [1.0, 0.86, 0.62, 1], heat) : mix(base, C.white, 0.18);
+    var mid = heat > 0 ? mix(base, C.red, heat) : base;
+    radial(cx - 3, cy - 4 + press, 1, r * 1.5, [[0, top], [0.55, mid], [1, mix(base, [0, 0, 0, 1], 0.5)]]);
+    circle(cx, cy + press, r - press * 0.5);
+    g.fill();
+    if (sel) {
+        setc(C.amber);
+        g.set_line_width(1.4);
+        circle(cx, cy + press, r + 2.5);
+        g.stroke();
     }
 }
 
@@ -1190,8 +1216,8 @@ function drawKnob(k, value, t) {
     setc([0, 0, 0, 0.6]);
     circle(cx, cy + 1.5, KNOB_R);
     g.fill();
-    radial(cx - 4, cy - 5, 1, KNOB_R * 1.4, [[0, [0.36, 0.36, 0.38, 1]], [0.6, [0.17, 0.17, 0.18, 1]],
-        [1, [0.08, 0.08, 0.09, 1]]]);
+    radial(cx - 4, cy - 5, 1, KNOB_R * 1.4, [[0, [0.26, 0.26, 0.27, 1]], [0.6, [0.08, 0.08, 0.085, 1]],
+        [1, [0.02, 0.02, 0.02, 1]]]);
     circle(cx, cy, KNOB_R);
     g.fill();
     setc([1, 1, 1, 0.07]);
