@@ -5,7 +5,6 @@
 
 var STEP_COUNT = 8;
 var STEP_PITCHES = [60, 62, 64, 65, 67, 69, 70, 71];            // docs: any C = step 1, D, E, F, G, A, B♭, B = step 8
-var STEP_NOTE_NAMES = ["C", "D", "E", "F", "G", "A", "Bb", "B"];   // "Bb": not every panel font has a flat sign
 var PITCH_CLASS_STEPS = [0, -1, 1, -1, 2, 3, -1, 4, -1, 5, 6, 7]; // -1: docs "next step"; fw 1.9 table: ignored
 var NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "Bb", "B"];
 // CC17/CC18 options in CC band order (firmware 1.9: band = value >> 4; band 7 is ignored by both, so it isn't offered).

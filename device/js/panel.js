@@ -574,8 +574,6 @@ function drawSteps(t) {
         var inPattern = stepInPattern(s);
         text(String(s + 1), bx + bw / 2, STEP_Y + 4, 9, inPattern || heat > 0 ? C.white : C.dim, "center");
         drawStepCap(bx + bw / 2, by + bh / 2 + 3, heat, inPattern, press, sel);
-        text(STEP_NOTE_NAMES[s], bx + bw / 2, by + bh / 2 + 5 + press, 5.6,
-            heat > 0.5 ? [0.35, 0.05, 0.0, 1] : [1, 0.82, 0.76, 0.75], "center");
         if (program.repeat[s] > 1) {
             setc(C.violet);
             roundRect(bx + bw - 11, by - 4, 14, 9, 4);
