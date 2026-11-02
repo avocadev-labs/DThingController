@@ -513,6 +513,68 @@ function lcdLines(v) {
     return [row1, row2];
 }
 
+// ------------------------------------------------------------------ shared performance strip (every Avocado panel)
+// One colour language across the hardware devices: red = playing/sent, green = confirmed/on, amber = pending,
+// ember = paused, grey = off. A state the unit can't report is drawn as a hollow outline of its colour ("assumed").
+var PERF_STYLE = {
+    playing: [1.0, 0.22, 0.12, 1], confirmed: [0.40, 0.88, 0.48, 1], pending: [1.0, 0.66, 0.18, 1],
+    paused: [0.85, 0.30, 0.22, 1], off: [0.40, 0.40, 0.44, 1]
+};
+var LAMP_TONES = {red: "playing", ember: "paused", pending: "pending", off: "off"};
+
+/**
+ * Live's transport in the shared colour language.
+ * @param t  the transport
+ * @return a PERF_STYLE key
+ */
+function liveTone(t) {
+    return LAMP_TONES[lampState(t).lamp];
+}
+
+/**
+ * What the unit is assumed to be doing. It never reports back, so this is derived from what Live's MIDI Sync sent.
+ * @param t       the transport
+ * @param source  the unit's Clock switch (0 = MIDI)
+ * @return {word, tone (PERF_STYLE key)}; always assumed
+ */
+function unitState(t, source) {
+    if (source !== 0) return {word: "OWN CLOCK", tone: "off"};
+    var s = transportState(t);
+    if (s === "playing") return {word: t.lastEvent === "continue" ? "CONTINUED" : "RUNNING", tone: "playing"};
+    if (s === "paused") return {word: "STOPPED", tone: "paused"};
+    return {word: s === "unknown" ? "UNKNOWN" : "STOPPED", tone: "off"};
+}
+
+/**
+ * Live's song position as "bar.beat" (both 1-based).
+ * @param songTime  Live's current_song_time (quarter notes)
+ * @param num       time signature numerator
+ * @param den       time signature denominator
+ */
+function barBeat(songTime, num, den) {
+    var beatLen = 4 / (den || 4);
+    var barLen = (num || 4) * beatLen;
+    var pos = Math.max(0, songTime) + 1e-9;
+    return (Math.floor(pos / barLen) + 1) + "." + (Math.floor((pos % barLen) / beatLen) + 1);
+}
+
+/**
+ * Shortens a label to fit a width, ending it with "…", instead of shrinking the type below the readable floor.
+ * @param str      the label
+ * @param maxW     available width
+ * @param measure  function(text) -> width at the label's size
+ * @return str, or its longest prefix + "…" that fits (at least the "…")
+ */
+function elideText(str, maxW, measure) {
+    str = String(str);
+    if (!maxW || measure(str) <= maxW) return str;
+    for (var n = str.length - 1; n > 0; n--) {
+        var cut = str.slice(0, n).replace(/\s+$/, "") + "…";
+        if (measure(cut) <= maxW) return cut;
+    }
+    return "…";
+}
+
 // ------------------------------------------------------------------ connection (is the unit reachable?)
 // The D-Thing is DIN-in only and never answers, so "connected" can only mean "the path to it exists": the shared
 // DOREMiDi cable is plugged in, this track sends to it, and Avocado MIDI Hub (when in use) has it assigned to D-Thing.
@@ -562,7 +624,8 @@ if (typeof module !== "undefined") {
         unitStepsPerBeat: unitStepsPerBeat, createTransport: createTransport, observeTransport: observeTransport,
         commandTransport: commandTransport, expireTransport: expireTransport, setTransportRate: setTransportRate,
         transportState: transportState, lampState: lampState, predictedSlot: predictedSlot, noteInfo: noteInfo,
-        lcdLines: lcdLines, stepConfidence: stepConfidence, connectionStatus: connectionStatus, unitOrder: unitOrder,
+        lcdLines: lcdLines, PERF_STYLE: PERF_STYLE, liveTone: liveTone, unitState: unitState, barBeat: barBeat,
+        elideText: elideText, stepConfidence: stepConfidence, connectionStatus: connectionStatus, unitOrder: unitOrder,
         lengthSteps: lengthSteps
     };
 }

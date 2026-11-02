@@ -8,7 +8,7 @@ const {load} = require("./max_stubs");
 
 const ROOT = path.dirname(__dirname);
 const OUT = path.join(ROOT, "build");
-const SIZE = 780;  // the panel is drawn 1:1 into a square canvas (Quick Look thumbnails are square)
+const SIZE = 960;  // the panel is drawn 1:1 into a square canvas (Quick Look thumbnails are square)
 const ZOOM = 2;    // PNG pixels per panel pixel
 fs.mkdirSync(OUT, {recursive: true});
 

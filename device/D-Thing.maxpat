@@ -18,7 +18,7 @@
   "openrect": [
    0.0,
    0.0,
-   780.0,
+   960.0,
    169.0
   ],
   "bglocked": 0,
@@ -44,7 +44,7 @@
   "boxanimatetime": 200,
   "enablehscroll": 1,
   "enablevscroll": 1,
-  "devicewidth": 780.0,
+  "devicewidth": 960.0,
   "description": "D-Thing — Serendipity Synths D-Thing (DFAM Thing) hardware panel. RUN drives Live's transport (Live's MIDI Sync sends Start/Continue/Stop and clock to the unit); LENGTH, PATTERN and CLOCK knobs send CC16/17/18 (firmware-verified band order); eight step keys send MIDI Mode notes C D E F G A B♭ B. The CLOCK SWITCH mirrors the unit's switch: CCs only in MIDI Clock. Predicted step lights follow Live's clock; an APP sequencer adds swing, microtiming, Multistep repeats and Custom orders as timed step notes. The unit has no MIDI out: nothing it does is ever reported back. Sends through the track's MIDI To (DOREMiDi); never changes routing.",
   "digest": "Serendipity Synths D-Thing controller",
   "tags": "Serendipity D-Thing DFAM sequencer MIDI",
@@ -58,14 +58,14 @@
      "patching_rect": [
       20,
       700,
-      780,
+      960,
       169
      ],
      "presentation": 1,
      "presentation_rect": [
       0,
       0,
-      780,
+      960,
       169
      ],
      "filename": "dthing_panel.js",

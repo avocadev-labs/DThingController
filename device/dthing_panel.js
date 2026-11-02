@@ -514,6 +514,68 @@ function lcdLines(v) {
     return [row1, row2];
 }
 
+// ------------------------------------------------------------------ shared performance strip (every Avocado panel)
+// One colour language across the hardware devices: red = playing/sent, green = confirmed/on, amber = pending,
+// ember = paused, grey = off. A state the unit can't report is drawn as a hollow outline of its colour ("assumed").
+var PERF_STYLE = {
+    playing: [1.0, 0.22, 0.12, 1], confirmed: [0.40, 0.88, 0.48, 1], pending: [1.0, 0.66, 0.18, 1],
+    paused: [0.85, 0.30, 0.22, 1], off: [0.40, 0.40, 0.44, 1]
+};
+var LAMP_TONES = {red: "playing", ember: "paused", pending: "pending", off: "off"};
+
+/**
+ * Live's transport in the shared colour language.
+ * @param t  the transport
+ * @return a PERF_STYLE key
+ */
+function liveTone(t) {
+    return LAMP_TONES[lampState(t).lamp];
+}
+
+/**
+ * What the unit is assumed to be doing. It never reports back, so this is derived from what Live's MIDI Sync sent.
+ * @param t       the transport
+ * @param source  the unit's Clock switch (0 = MIDI)
+ * @return {word, tone (PERF_STYLE key)}; always assumed
+ */
+function unitState(t, source) {
+    if (source !== 0) return {word: "OWN CLOCK", tone: "off"};
+    var s = transportState(t);
+    if (s === "playing") return {word: t.lastEvent === "continue" ? "CONTINUED" : "RUNNING", tone: "playing"};
+    if (s === "paused") return {word: "STOPPED", tone: "paused"};
+    return {word: s === "unknown" ? "UNKNOWN" : "STOPPED", tone: "off"};
+}
+
+/**
+ * Live's song position as "bar.beat" (both 1-based).
+ * @param songTime  Live's current_song_time (quarter notes)
+ * @param num       time signature numerator
+ * @param den       time signature denominator
+ */
+function barBeat(songTime, num, den) {
+    var beatLen = 4 / (den || 4);
+    var barLen = (num || 4) * beatLen;
+    var pos = Math.max(0, songTime) + 1e-9;
+    return (Math.floor(pos / barLen) + 1) + "." + (Math.floor((pos % barLen) / beatLen) + 1);
+}
+
+/**
+ * Shortens a label to fit a width, ending it with "\u2026", instead of shrinking the type below the readable floor.
+ * @param str      the label
+ * @param maxW     available width
+ * @param measure  function(text) -> width at the label's size
+ * @return str, or its longest prefix + "\u2026" that fits (at least the "\u2026")
+ */
+function elideText(str, maxW, measure) {
+    str = String(str);
+    if (!maxW || measure(str) <= maxW) return str;
+    for (var n = str.length - 1; n > 0; n--) {
+        var cut = str.slice(0, n).replace(/\s+$/, "") + "\u2026";
+        if (measure(cut) <= maxW) return cut;
+    }
+    return "\u2026";
+}
+
 // ------------------------------------------------------------------ connection (is the unit reachable?)
 // The D-Thing is DIN-in only and never answers, so "connected" can only mean "the path to it exists": the shared
 // DOREMiDi cable is plugged in, this track sends to it, and Avocado MIDI Hub (when in use) has it assigned to D-Thing.
@@ -563,7 +625,8 @@ if (typeof module !== "undefined") {
         unitStepsPerBeat: unitStepsPerBeat, createTransport: createTransport, observeTransport: observeTransport,
         commandTransport: commandTransport, expireTransport: expireTransport, setTransportRate: setTransportRate,
         transportState: transportState, lampState: lampState, predictedSlot: predictedSlot, noteInfo: noteInfo,
-        lcdLines: lcdLines, stepConfidence: stepConfidence, connectionStatus: connectionStatus, unitOrder: unitOrder,
+        lcdLines: lcdLines, PERF_STYLE: PERF_STYLE, liveTone: liveTone, unitState: unitState, barBeat: barBeat,
+        elideText: elideText, stepConfidence: stepConfidence, connectionStatus: connectionStatus, unitOrder: unitOrder,
         lengthSteps: lengthSteps
     };
 }
@@ -577,6 +640,8 @@ if (typeof module !== "undefined") {
 //   cc <num> <value> / note <pitch> / resend      -> the MIDI builders
 //   engine <message\u2026>                             -> the APP sequencer
 // Connection inputs: "ports clear|append <name>|done" ([midiinfo], polled) and "routename <name>" (dthing_route.js).
+// Drawing: only on change. A frame task polls Live's song position (fast while playing, slow when idle) and repaints
+// only when what is shown changed or something is animating; the static shell is cached as a 2x image.
 autowatch = 0;
 inlets = 1;
 outlets = 1;
@@ -584,72 +649,82 @@ mgraphics.init();
 mgraphics.relative_coords = 0;
 mgraphics.autofill = 0;
 
-var VW = 780;           // design size; the drawing scales to the box
+var VW = 960;           // design size; the drawing scales to the box
 var VH = 169;
-var FRAME_MS = 33;
+var FRAME_MS = 33;      // poll + animation rate while playing or animating
+var SLOW_MS = 100;      // slow animation (paused ember)
+var IDLE_MS = 250;      // poll rate with nothing moving (song position, message expiry)
+var CACHE_SCALE = 2;    // the cached shell is drawn at 2x so it stays sharp on Retina
 var PRESS_MS = 140;
 var FLASH_MS = 220;
 var MESSAGE_MS = 1600;
 var FONT_BUMP = 3;      // every label three points above its design size, for legibility at Live's device height
-var TRANSPORT_W = 80;   // transport text column, up to the LCD
-var STATUS_LABEL_W = 25; // MIDI TO / CHANNEL / CLOCK labels, up to their values
-var STATUS_VALUE_W = 118;
-var HINT_END = 584;     // the editor hint stops before the clock-switch column
+var MIN_TEXT = 8.5;     // readability floor (px): longer labels are cut with "\u2026", never set smaller
+var PULSE_BEATS = 0.35; // the RUN pulse and CLK light settle after this part of a beat
 var KNOB_DRAG_PX = 14;  // vertical pixels per option when dragging a knob
 var OFFLINE_DIM = [0.20, 0.20, 0.22, 0.48]; // grey wash over the panel while the unit can't be reached
-var OFFLINE_LABEL_X = 370; // under the step keys
+var OFFLINE_LABEL_X = 388; // under the step keys
 var OFFLINE_LABEL_Y = 151;
 
 // Taken from the hardware: black anodised case, bright blue backlit 16x2 LCD, red square RUN and round red step
-// caps, black knobs with red pointers. Green/amber/cyan/violet stay only as status colours (OK, sent, warnings, edits).
+// caps, black knobs with red pointers. Status colours follow the shared PERF_STYLE language (model.js).
 var C = {
     shellTop: [0.115, 0.115, 0.125, 1], shellBottom: [0.055, 0.055, 0.06, 1], edge: [0.26, 0.26, 0.28, 1],
     engrave: [0.62, 0.62, 0.66, 1], dim: [0.40, 0.40, 0.44, 1], white: [0.93, 0.93, 0.95, 1],
-    red: [1.0, 0.22, 0.12, 1], redGlow: [1.0, 0.18, 0.06, 1], ember: [0.55, 0.08, 0.05, 1],
+    red: PERF_STYLE.playing, redGlow: [1.0, 0.18, 0.06, 1], ember: [0.55, 0.08, 0.05, 1],
     capRed: [0.80, 0.22, 0.13, 1], capRedDark: [0.42, 0.08, 0.04, 1],
-    amber: [1.0, 0.66, 0.18, 1], green: [0.40, 0.88, 0.48, 1], cyan: [0.30, 0.85, 0.92, 1],
+    amber: PERF_STYLE.pending, green: PERF_STYLE.confirmed, cyan: [0.30, 0.85, 0.92, 1],
     violet: [0.72, 0.56, 1.0, 1], lcdTop: [0.20, 0.36, 1.0, 1], lcdBottom: [0.10, 0.22, 0.86, 1],
     lcdText: [0.94, 0.97, 1.0, 1], lcdCell: [0.45, 0.60, 1.0, 0.30], lcdBezel: [0.58, 0.60, 0.64, 1], capTop: [0.25, 0.25, 0.27, 1],
     capBottom: [0.12, 0.12, 0.13, 1], warm: [1.0, 0.78, 0.45, 1]
 };
-var SYNC_X = 455;       // SYNC keys under the page keys
-var SYNC_Y = 51;
-var SYNC_H = 10;
 var MIDI_STOP = 0xFC;
 var MIDI_START = 0xFA;
 var TEMPO_DRAG_PX = 3;  // vertical pixels per BPM when dragging the readout
 var MIN_TEMPO = 20;     // Live's tempo range
 var MAX_TEMPO = 999;
-var KNOB_LABEL_W = 56;  // knobs sit 62 apart
-var PANEL_RIGHT = 176;  // width of the right-hand column from its left edge
-var SWITCH_STEP = 58;   // spacing of the CLOCK SWITCH positions
+
+// Layout (design pixels). Left column: RUN + transport + status. Middle: the unit (LCD, keys, steps, knobs, switch).
+// Right edge: the shared SYNC/TRANSPORT strip, same order on every Avocado device.
+var RUN_X = 36, RUN_Y = 62;
+var TRANSPORT_X = 66, TRANSPORT_W = 104;
+var STATUS_X = 12, STATUS_VALUE_X = 56, STATUS_VALUE_W = 114, STATUS_Y = 116;
+var LCD_X = 178, LCD_Y = 8, LCD_W = 290, LCD_H = 48;
+var PAGE_X = 478, PAGE_Y = 6, PAGE_W = 48, PAGE_H = 16, PAGE_GAP = 4;
+var ORDER_X = 178, ORDER_Y = 63, ORDER_W = 416, EDIT_KEY_H = 16;
+var STEP_X = 180, STEP_W = 52, STEP_Y = 92;
+var SWITCH_X = 636, SWITCH_Y = 8, SWITCH_W = 150, SWITCH_STEP = 50;
+var KNOB_Y = 84, KNOB_R = 15, KNOB_LABEL_W = 50;   // knobs sit 50 apart
+var CLOCK_INFO_X = 612, CLOCK_INFO_W = 174;
+var STRIP_X = 796, STRIP_W = 156, SYNC_KEY_H = 18;
 var KNOBS = [   // row = CC16/17/18, the parameter each knob drives
-    {id: "length", cc: 16, label: "LENGTH", color: C.red, cx: 618, count: 8},
-    {id: "pattern", cc: 17, label: "PATTERN", color: C.red, cx: 680, count: 7},
-    {id: "clock", cc: 18, label: "CLOCK", color: C.red, cx: 742, count: 7}
+    {id: "length", cc: 16, label: "LENGTH", color: C.red, cx: 662, count: 8},
+    {id: "pattern", cc: 17, label: "PATTERN", color: C.red, cx: 712, count: 7},
+    {id: "clock", cc: 18, label: "CLOCK", color: C.red, cx: 762, count: 7}
 ];
-var KNOB_Y = 80;
-var KNOB_R = 15;
-var STEP_X = 160;
-var STEP_W = 52;
-var STEP_Y = 92;
+var SWITCH_LABELS = ["MIDI", "EXT", "INT"];   // the unit's Clock switch: MIDI clock / external trigger / internal
 var PAGES = ["play", "custom", "timing", "repeat", "setup"];
 var PAGE_LABELS = ["PLAY", "CUSTOM", "TIMING", "REPEAT", "SETUP"];
 var EDIT_PAGE_KIND = {custom: "custom", timing: "micro", repeat: "repeat"};
 
 var state = {
     realignAt: null, ready: false, length: 8, pattern: 0, clock: CLOCK_NORMAL, source: 0, channel: 1, tempo: 120,
-    page: "play", sel: 0, midiTo: {ok: false, text: "MIDI To: waiting for Live"},
+    sigNum: 4, sigDen: 4, page: "play", sel: 0, midiTo: {ok: false, text: "MIDI To: waiting for Live"},
     inAt: -1e9, outAt: -1e9, message: "", messageAt: -1e9, lastStep: -1, lastStepAt: -1e9, repeatRun: 1,
     flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false,
     ports: null, portScan: null, routeName: null, // connection inputs; null = not reported yet
-    paramSeen: {}, legacy: null  // program fields echoed by their Live parameter; an older set's values to push
+    paramSeen: {}, legacy: null, // program fields echoed by their Live parameter; an older set's values to push
+    shownKey: "", animating: false, hitsKey: null  // redraw bookkeeping
 };
 var program = defaultProgram();
 var transport = createTransport();
 var song = null;
-var tempoApi = null;
+var apis = [];
+var frameTask = null;
+var gfx = mgraphics;    // drawing target: the jsui, or the offscreen shell image while it is cached
+var shell = null;       // {k, image}: the cached static shell
 var hits = [];
+var collectHits = true;
 var drag = null;
 var view = {scale: 1, ox: 0, oy: 0};
 
@@ -663,15 +738,20 @@ function now() {
 function bang() {
     if (state.ready) return;
     state.ready = true;
-    song = new LiveAPI(onSong, "live_set");
-    song.property = "is_playing";
-    tempoApi = new LiveAPI(onTempo, "live_set");
-    tempoApi.property = "tempo";
-    var frameTask = new Task(frame, this);
+    song = observe("is_playing", onSong);
+    apis = [song, observe("tempo", onTempo), observe("signature_numerator", onSignature),
+        observe("signature_denominator", onSignature)];
+    frameTask = new Task(frame, this);
     frameTask.interval = FRAME_MS;
     frameTask.repeat();
     sendEngineAll();
     pushLegacyProgram();
+}
+
+function observe(property, callback) {
+    var api = new LiveAPI(callback, "live_set");
+    api.property = property;
+    return api;
 }
 
 function onSong(args) {
@@ -679,7 +759,7 @@ function onSong(args) {
     var event = observeTransport(transport, args[1] === 1, transport.songTime);
     if (event === "stop") send("engine", "transport", 0);
     if (event) state.engineAtTop = false;
-    mgraphics.redraw();
+    wake();
 }
 
 /** The BPM readout doubles as Live's tempo control; the D-Thing follows through Live's MIDI clock. */
@@ -693,6 +773,12 @@ function onTempo(args) {
     if (args[0] !== "tempo") return;
     state.tempo = Number(args[1]);
     send("engine", "tempo", state.tempo);
+    mgraphics.redraw();
+}
+
+function onSignature(args) {
+    if (args[0] === "signature_numerator") state.sigNum = Number(args[1]) || 4;
+    else if (args[0] === "signature_denominator") state.sigDen = Number(args[1]) || 4;
 }
 
 function frame() {
@@ -709,7 +795,45 @@ function frame() {
     }
     if (expireTransport(transport, t)) flashMessage(transport.warning);
     setTransportRate(transport, unitStepsPerBeat(state.clock, program.ppqn));
+    var rate = animationRate(t);
+    var key = shownKey(t);
+    // One more paint after an animation ends, so a key isn't left drawn pressed.
+    if (rate || state.animating || key !== state.shownKey) {
+        state.shownKey = key;
+        mgraphics.redraw();
+    }
+    state.animating = rate > 0;
+    setFrameInterval(rate || (transport.playing ? FRAME_MS : IDLE_MS));
+}
+
+function setFrameInterval(ms) {
+    if (frameTask && frameTask.interval !== ms) frameTask.interval = ms;
+}
+
+/** Something just started animating (press, flash, transport): paint now and poll fast until it settles. */
+function wake() {
+    setFrameInterval(FRAME_MS);
     mgraphics.redraw();
+}
+
+/** @return the frame interval an animation in progress needs, or 0 when the picture is still. */
+function animationRate(t) {
+    for (var id in state.pressAt) if (t - state.pressAt[id] < PRESS_MS) return FRAME_MS;
+    var lastFlash = Math.max(state.inAt, state.outAt, Math.max.apply(null, state.flashAt));
+    if (t - lastFlash < FLASH_MS) return FRAME_MS;
+    var lamp = lampState(transport).lamp;
+    if (lamp === "pending") return FRAME_MS;
+    if (transport.playing && transport.songTime - Math.floor(transport.songTime) < PULSE_BEATS) return FRAME_MS;
+    return lamp === "ember" ? SLOW_MS : 0;
+}
+
+/** Everything the frame task can change without an event: a repaint is due when this string changes. */
+function shownKey(t) {
+    var cur = currentStep();
+    var conn = connectionStatus(state.ports, state.routeName);
+    return [transportState(transport), lampState(transport).lamp, transport.warning, cur.step, cur.index, cur.sure,
+        lcdView().message, state.realignAt !== null, barBeat(transport.songTime, state.sigNum, state.sigDen),
+        conn.known && !conn.ok ? conn.reason : "", state.repeatRun].join("|");
 }
 
 function send() {
@@ -799,6 +923,7 @@ function sentmsg(status, d1, d2) {
     state.outAt = now();
     if ((status & 0xF0) === 0x90 && d2 > 0) lightNote(d1);
     else if ((status & 0xF0) === 0xB0) flashMessage("SENT CC" + d1 + " = " + d2);
+    wake();
 }
 
 // Notes and CCs arriving from clips/keyboards on this track (they pass through to the unit unchanged).
@@ -808,10 +933,12 @@ function notein(pitch, velocity) {
         var info = lightNote(pitch);
         flashMessage("IN " + info.name + (info.step >= 0 ? " > STEP " + (info.step + 1) : " > NEXT?"));  // docs vs fw 1.9: CAPABILITIES
     }
+    wake();
 }
 
 function ccin(number, value) {
     state.inAt = state.outAt = now();
+    wake();
     var row = CC_NUMBERS.indexOf(number);
     if (row < 0) return;
     var option = optionForCc(row, value);
@@ -912,7 +1039,7 @@ function lcdView() {
 // ================================================================== drawing helpers
 
 function setc(c, alpha) {
-    mgraphics.set_source_rgba(c[0], c[1], c[2], (c[3] === undefined ? 1 : c[3]) * (alpha === undefined ? 1 : alpha));
+    gfx.set_source_rgba(c[0], c[1], c[2], (c[3] === undefined ? 1 : c[3]) * (alpha === undefined ? 1 : alpha));
 }
 
 function mix(a, b, k) {
@@ -920,41 +1047,42 @@ function mix(a, b, k) {
 }
 
 function linear(x1, y1, x2, y2, stops) {
-    var p = mgraphics.pattern_create_linear(x1, y1, x2, y2);
+    var p = gfx.pattern_create_linear(x1, y1, x2, y2);
     for (var i = 0; i < stops.length; i++) {
         var c = stops[i][1];
         p.add_color_stop_rgba(stops[i][0], c[0], c[1], c[2], c[3] === undefined ? 1 : c[3]);
     }
-    mgraphics.set_source(p);
+    gfx.set_source(p);
 }
 
 function radial(cx, cy, r0, r1, stops) {
-    var p = mgraphics.pattern_create_radial(cx, cy, r0, cx, cy, r1);
+    var p = gfx.pattern_create_radial(cx, cy, r0, cx, cy, r1);
     for (var i = 0; i < stops.length; i++) {
         var c = stops[i][1];
         p.add_color_stop_rgba(stops[i][0], c[0], c[1], c[2], c[3] === undefined ? 1 : c[3]);
     }
-    mgraphics.set_source(p);
+    gfx.set_source(p);
 }
 
 function roundRect(x, y, w, h, r) {
-    mgraphics.rectangle_rounded(x, y, w, h, r * 2, r * 2);
+    gfx.rectangle_rounded(x, y, w, h, r * 2, r * 2);
 }
 
 function circle(cx, cy, r) {
-    mgraphics.ellipse(cx - r, cy - r, r * 2, r * 2);
+    gfx.ellipse(cx - r, cy - r, r * 2, r * 2);
 }
 
-/** Draws one label; a label wider than maxW (optional) is set smaller so it never runs into its neighbour. */
+/**
+ * Draws one label at its design size + FONT_BUMP, never below MIN_TEXT; a label wider than maxW (optional) is cut
+ * with "\u2026" so it never runs into its neighbour.
+ * @return the drawn width
+ */
 function text(str, x, y, size, color, align, font, maxW) {
-    var g = mgraphics;
+    var g = gfx;
     g.select_font_face(font || "Arial Bold");
-    g.set_font_size(size + FONT_BUMP);
+    g.set_font_size(Math.max(MIN_TEXT, size + FONT_BUMP));
+    str = elideText(str, maxW, function (s) { return g.text_measure(s)[0]; });
     var w = g.text_measure(str)[0];
-    if (maxW && w > maxW) {
-        g.set_font_size((size + FONT_BUMP) * maxW / w);
-        w = g.text_measure(str)[0];
-    }
     setc(color);
     g.move_to(align === "center" ? x - w / 2 : align === "right" ? x - w : x, y);
     g.show_text(str);
@@ -965,11 +1093,12 @@ function glow(cx, cy, r, color, strength) {
     radial(cx, cy, 0, r, [[0, [color[0], color[1], color[2], 0.55 * strength]],
         [0.45, [color[0], color[1], color[2], 0.22 * strength]], [1, [color[0], color[1], color[2], 0]]]);
     circle(cx, cy, r);
-    mgraphics.fill();
+    gfx.fill();
 }
 
+// Hit rects are in design coordinates, so they only need rebuilding when the layout itself changes (see paint).
 function hit(id, x, y, w, h, arg) {
-    hits.push({id: id, x: x, y: y, w: w, h: h, arg: arg});
+    if (collectHits) hits.push({id: id, x: x, y: y, w: w, h: h, arg: arg});
 }
 
 function led(cx, cy, r, color, on) {
@@ -977,12 +1106,23 @@ function led(cx, cy, r, color, on) {
     radial(cx - r * 0.3, cy - r * 0.3, 0, r * 1.4, [[0, on > 0 ? mix(color, C.white, 0.55) : [0.22, 0.22, 0.24, 1]],
         [1, on > 0 ? mix(color, [0, 0, 0, 1], 1 - on * 0.85) : [0.07, 0.07, 0.08, 1]]]);
     circle(cx, cy, r);
-    mgraphics.fill();
+    gfx.fill();
+}
+
+// "Assumed": the unit can't confirm it, so the state is drawn as an outline of its colour, never filled.
+function hollow(x, y, w, h, color) {
+    setc(color, 0.12);
+    roundRect(x, y, w, h, h / 2);
+    gfx.fill();
+    setc(color);
+    gfx.set_line_width(1.4);
+    roundRect(x + 0.7, y + 0.7, w - 1.4, h - 1.4, h / 2 - 0.7);
+    gfx.stroke();
 }
 
 // A rubber/plastic key with an optional lit colour. pressed shifts it down like a real cap.
 function key(x, y, w, h, label, opts) {
-    var g = mgraphics;
+    var g = gfx;
     var press = opts.pressed ? 1 : 0;
     setc([0, 0, 0, 0.55]);
     roundRect(x, y + 1.5, w, h, 3);
@@ -1002,18 +1142,19 @@ function key(x, y, w, h, label, opts) {
     g.set_line_width(opts.outline ? 1.2 : 0.8);
     roundRect(x, y, w, h, 3);
     g.stroke();
-    if (label) text(label, x + w / 2, y + h / 2 + 2.6, opts.size || 6.5, lit > 0.5 ? [0.08, 0.06, 0.05, 1] : C.engrave,
-        "center", null, w - 4);
+    if (label) text(label, x + w / 2, y + h / 2 + 3, opts.size || 5.5, lit > 0.5 ? [0.08, 0.06, 0.05, 1] : C.engrave,
+        "center", null, w - 2);
 }
 
 function pressed(id, now_) {
     return now_ - (state.pressAt[id] || -1e9) < PRESS_MS;
 }
 
-// ================================================================== panel sections
+// ================================================================== static shell (cached)
 
+// Everything that never changes: case, screws, engraved captions, LCD bezel, the strip divider.
 function drawShell() {
-    var g = mgraphics;
+    var g = gfx;
     linear(0, 0, 0, VH, [[0, C.shellTop], [1, C.shellBottom]]);
     roundRect(0.5, 0.5, VW - 1, VH - 1, 7);
     g.fill();
@@ -1036,12 +1177,56 @@ function drawShell() {
         g.stroke();
     }
     text("D-THING", 16, 20, 13, C.white, "left");
-    text("SERENDIPITY  \xb7  DFAM", 17, 29, 5.5, C.dim, "left");
+    text("SERENDIPITY \xb7 DFAM", 17, 31, 5.5, C.dim, "left");
+    text("RUN", RUN_X, RUN_Y + 29, 6.5, C.white, "center");
+    text("SHIFT = CONTINUE", 10, RUN_Y + 40, 5.5, C.dim, "left");
+    var labels = ["MIDI TO", "CHANNEL", "CLOCK"];
+    for (i = 0; i < labels.length; i++) text(labels[i], STATUS_X, STATUS_Y + i * 12, 5.5, C.dim, "left");
+    var names = ["IN", "OUT", "CLK"];
+    for (i = 0; i < names.length; i++) text(names[i], 23 + i * 30, STATUS_Y + 41, 5.5, C.engrave, "left");
+    text("never a reply", 108, STATUS_Y + 41, 5.5, C.dim, "left", null, VW);
+    setc(C.lcdBezel);
+    roundRect(LCD_X - 4, LCD_Y - 4, LCD_W + 8, LCD_H + 8, 3);
+    g.fill();
+    text("CLOCK SWITCH \xb7 match the unit", SWITCH_X, SWITCH_Y + 6, 5.5, C.dim, "left", null, SWITCH_W);
+    for (i = 0; i < KNOBS.length; i++) {
+        text(KNOBS[i].label, KNOBS[i].cx, KNOB_Y - 31, 5.8, C.engrave, "center", null, KNOB_LABEL_W);
+    }
+    setc([0, 0, 0, 0.5]);
+    g.rectangle(STRIP_X - 8, 12, 1, VH - 24);
+    g.fill();
+    setc([1, 1, 1, 0.05]);
+    g.rectangle(STRIP_X - 7, 12, 1, VH - 24);
+    g.fill();
+    text("BAR", STRIP_X, 82, 5.5, C.dim, "left");
+    text("ASSUMED \xb7 UNIT CAN'T REPLY", STRIP_X + STRIP_W / 2, 127, 5.5, C.dim, "center", null, STRIP_W);
 }
 
+// The shell is drawn once into an offscreen image at 2x (or more when the device is zoomed), then blitted.
+function paintShell(g) {
+    if (typeof MGraphics === "undefined") return drawShell();
+    var k = CACHE_SCALE * Math.max(1, Math.ceil(view.scale));
+    if (!shell || shell.k !== k) {
+        var mg = new MGraphics(Math.ceil(VW * k), Math.ceil(VH * k));
+        mg.relative_coords = 0;
+        mg.autofill = 0;
+        mg.scale(k, k);
+        gfx = mg;
+        drawShell();
+        gfx = mgraphics;
+        shell = {k: k, image: new Image(mg)};
+    }
+    g.save();
+    g.scale(1 / shell.k, 1 / shell.k);
+    g.image_surface_draw(shell.image);
+    g.restore();
+}
+
+// ================================================================== panel sections
+
 function drawRun(t) {
-    var g = mgraphics;
-    var cx = 38, cy = 60, r = 19;
+    var g = gfx;
+    var cx = RUN_X, cy = RUN_Y, r = 19;
     var lamp = lampState(transport);
     var press = pressed("run", t) ? 1 : 0;
     var beat = transport.songTime - Math.floor(transport.songTime);
@@ -1066,52 +1251,35 @@ function drawRun(t) {
         g.stroke();
     }
     hit("run", cx - r - 3, cy - r - 3, (r + 3) * 2, (r + 3) * 2);
-    text("RUN", cx, cy + half + 11, 6.5, C.white, "center");
-    text("SHIFT: CONTINUE", cx, cy + half + 18, 4.6, C.dim, "center");
 
-    var word = transportWord();
-    var colour = lamp.lamp === "red" ? C.red : lamp.lamp === "ember" ? [0.85, 0.30, 0.22, 1] : C.engrave;
-    text(lamp.lamp === "pending" ? (transport.pending.cmd === "stop" ? "STOPPING" : "STARTING") : word, 66, 52, 9,
-        lamp.lamp === "pending" ? C.amber : colour, "left");
-    text(lamp.source === "commanded" ? "SENT TO LIVE \xb7 WAITING" : lamp.source === "observed"
-        ? "LIVE TRANSPORT \xb7 OBSERVED" : "NO TRANSPORT YET", 66, 61, 4.8, C.dim, "left", null, TRANSPORT_W);
-    var unitLine = state.source === 0 ? (transport.playing ? (transport.lastEvent === "continue"
-        ? "UNIT: CONTINUE (ASSUMED)" : "UNIT: RUNNING (ASSUMED)") : "UNIT: STOPPED (ASSUMED)")
-        : "UNIT RUN = ITS OWN BUTTON";
-    text(unitLine, 66, 70, 4.8, state.source === 0 ? C.warm : C.dim, "left", null, TRANSPORT_W);
-    if (transport.warning) text(transport.warning, 66, 79, 4.8, C.amber, "left", null, TRANSPORT_W);
+    var x = TRANSPORT_X, w = TRANSPORT_W;
+    var tone = PERF_STYLE[liveTone(transport)];
+    text(lamp.lamp === "pending" ? (transport.pending.cmd === "stop" ? "STOPPING" : "STARTING") : transportWord(), x, 56, 9,
+        lamp.lamp === "off" ? C.engrave : tone, "left", null, w);
+    text(lamp.source === "commanded" ? "SENT \xb7 WAITING" : lamp.source === "observed" ? "LIVE \xb7 OBSERVED"
+        : "NO TRANSPORT YET", x, 68, 5.5, C.dim, "left", null, w);
+    if (transport.warning) text(transport.warning, x, 80, 5.5, C.amber, "left", null, w);
 }
 
 function drawStatus(t) {
-    var y = 108;
-    text("MIDI TO", 14, y, 5, C.dim, "left", null, STATUS_LABEL_W);
+    var y = STATUS_Y;
     var to = state.midiTo.text.replace(/^MIDI To:\s*/, "");
-    text(to.length > 34 ? to.slice(0, 33) + "\u2026" : to, 44, y, 5.4, state.midiTo.ok ? C.green : C.amber, "left", null,
-        STATUS_VALUE_W);
-    text("CHANNEL", 14, y + 10, 5, C.dim, "left", null, STATUS_LABEL_W);
-    text(state.channel + (state.channel > 7 ? "  (unit: OMNI only)" : "  (unit 1-7/OMNI)"), 44, y + 10, 5.4,
+    text(to, STATUS_VALUE_X, y, 5.5, state.midiTo.ok ? C.green : C.amber, "left", null, STATUS_VALUE_W);
+    text(state.channel + (state.channel > 7 ? " \xb7 unit: OMNI only" : " \xb7 unit 1-7/OMNI"), STATUS_VALUE_X, y + 12, 5.5,
         state.channel > 7 ? C.amber : C.white, "left", null, STATUS_VALUE_W);
-    text("CLOCK", 14, y + 20, 5, C.dim, "left", null, STATUS_LABEL_W);
-    text("Live MIDI Sync (Prefs, not readable)", 44, y + 20, 5, C.engrave, "left", null, STATUS_VALUE_W);
+    text("Live MIDI Sync (Prefs)", STATUS_VALUE_X, y + 24, 5.5, C.engrave, "left", null, STATUS_VALUE_W);
     var beat = transport.songTime - Math.floor(transport.songTime);
     var lights = [
-        ["IN", C.green, Math.max(0, 1 - (t - state.inAt) / FLASH_MS)],
-        ["OUT", C.amber, Math.max(0, 1 - (t - state.outAt) / FLASH_MS)],
-        ["CLK", C.red, transport.playing ? Math.max(0.15, 1 - beat * 4) : 0]
+        [C.green, Math.max(0, 1 - (t - state.inAt) / FLASH_MS)],
+        [C.amber, Math.max(0, 1 - (t - state.outAt) / FLASH_MS)],
+        [C.red, transport.playing ? Math.max(0.15, 1 - beat * 4) : 0]
     ];
-    for (var i = 0; i < lights.length; i++) {
-        led(18 + i * 40, y + 33, 2.6, lights[i][1], lights[i][2]);
-        text(lights[i][0], 24 + i * 40, y + 35, 5.2, C.engrave, "left");
-    }
-    text("LED = what left Live, never a reply", 14, y + 46, 4.6, C.dim, "left");
+    for (var i = 0; i < lights.length; i++) led(16 + i * 30, y + 38, 3.5, lights[i][0], lights[i][1]);
 }
 
 function drawLcd(t) {
-    var g = mgraphics;
-    var x = 158, y = 8, w = 290, h = 48;
-    setc(C.lcdBezel);
-    roundRect(x - 4, y - 4, w + 8, h + 8, 3);
-    g.fill();
+    var g = gfx;
+    var x = LCD_X, y = LCD_Y, w = LCD_W, h = LCD_H;
     setc([0, 0, 0, 0.85]);
     roundRect(x - 1.5, y - 1.5, w + 3, h + 3, 2);
     g.fill();
@@ -1137,33 +1305,57 @@ function drawLcd(t) {
 }
 
 function drawPageKeys(t) {
-    var x0 = 455, y0 = 8, w = 38, h = 14;
+    var w = PAGE_W, h = PAGE_H;
     for (var i = 0; i < PAGES.length; i++) {
         var col = i % 3, row = Math.floor(i / 3);
-        var x = x0 + col * (w + 3), y = y0 + row * (h + 4);
-        key(x, y, w, h, PAGE_LABELS[i], {lit: state.page === PAGES[i] ? 1 : 0, color: C.red, size: 5.6,
+        var x = PAGE_X + col * (w + 3), y = PAGE_Y + row * (h + PAGE_GAP);
+        key(x, y, w, h, PAGE_LABELS[i], {lit: state.page === PAGES[i] ? 1 : 0, color: C.red,
             pressed: pressed("page" + i, t)});
         hit("page", x, y, w, h, i);
     }
-    var sx = x0 + 2 * (w + 3), sy = y0 + h + 4;
-    key(sx, sy, w, h, program.seq ? "APP SEQ" : "UNIT SEQ", {lit: program.seq ? 1 : 0, color: C.green, size: 5.4,
+    var sx = PAGE_X + 2 * (w + 3), sy = PAGE_Y + h + PAGE_GAP;
+    key(sx, sy, w, h, program.seq ? "APP SEQ" : "UNIT SEQ", {lit: program.seq ? 1 : 0, color: C.green,
         pressed: pressed("seq", t)});
     hit("seq", sx, sy, w, h);
-    text(program.seq ? "app sends step notes" : "unit runs its pattern", x0, y0 + 2 * (h + 4) + 4, 4.8, C.dim, "left");
+    var hint = state.page === "setup" ? "copy the unit's own settings" : state.page !== "play" ? "edits the APP sequencer"
+        : program.seq ? "app sends step notes" : "unit runs its pattern";
+    text(hint, PAGE_X, PAGE_Y + 2 * (h + PAGE_GAP) + 8, 5.5, C.dim, "left", null, 3 * w + 6);
 }
 
-// SYNC with Live: BPM = the tempo readout sets Live's tempo, RUN = RUN and the APP sequencer follow Live's
-// transport, RESYNC = resend the three CCs and restart the unit on Live's next bar (at once, while stopped).
-function drawSyncKeys(t) {
-    var x = SYNC_X, y = SYNC_Y, h = SYNC_H;
-    var keys = [["link", "SYNC BPM", 43, program.link, C.green], ["follow", "SYNC RUN", 43, program.follow, C.green],
-        ["realign", state.realignAt !== null ? "NEXT BAR" : "RESYNC", 31, state.realignAt !== null, C.amber]];
+// The shared SYNC/TRANSPORT strip: RUN lamp + BPM, SYNC BPM / SYNC RUN / RESYNC, bar.beat + step, unit state.
+// SYNC BPM = the readout sets Live's tempo; SYNC RUN = RUN and the APP sequencer follow Live's transport;
+// RESYNC = resend the three CCs and restart the unit on Live's next bar (at once, while stopped).
+function drawStrip(t) {
+    var x = STRIP_X, w = STRIP_W;
+    var tone = liveTone(transport);
+    var blink = tone === "pending" ? 0.5 + 0.5 * Math.sin(t / 70) : 1;
+    led(x + 8, 24, 5, PERF_STYLE[tone], tone === "off" ? 0 : blink);
+    var midi = state.source === 0;
+    var bw = text(midi ? formatTempo(state.tempo) : "\u2014", x + 20, 32, 17, midi ? (program.link ? C.white : C.engrave)
+        : C.dim, "left", "Menlo Bold");
+    text(midi ? "BPM" : "UNIT CLOCK", x + 24 + bw, 23, 5.5, C.engrave, "left", null, x + w - (x + 24 + bw));
+    text(midi ? (program.link ? "SETS LIVE" : "LIVE'S") : "", x + 24 + bw, 33, 5.5, program.link ? C.green : C.dim, "left",
+        null, x + w - (x + 24 + bw));
+    if (midi) hit("tempo", x + 18, 12, w - 18, 24);
+
+    var keys = [["link", "SYNC BPM", program.link, C.green], ["follow", "SYNC RUN", program.follow, C.green],
+        ["realign", state.realignAt !== null ? "NEXT BAR" : "RESYNC", state.realignAt !== null, C.amber]];
+    var kw = (w - 8) / 3;
     for (var i = 0; i < keys.length; i++) {
-        var k = keys[i];
-        key(x, y, k[2], h, k[1], {lit: k[3] ? 1 : 0, color: k[4], size: 4.4, pressed: pressed(k[0], t)});
-        hit(k[0], x, y, k[2], h);
-        x += k[2] + 3;
+        var k = keys[i], kx = x + i * (kw + 4);
+        key(kx, 42, kw, SYNC_KEY_H, k[1], {lit: k[2] ? 1 : 0, color: k[3], pressed: pressed(k[0], t)});
+        hit(k[0], kx, 42, kw, SYNC_KEY_H);
     }
+
+    text(transport.known ? barBeat(transport.songTime, state.sigNum, state.sigDen) : "-.-", x + 24, 83, 11,
+        transport.playing ? C.white : C.engrave, "left", "Menlo Bold");
+    var cur = currentStep();
+    text("STEP " + (cur.step >= 0 ? cur.step + 1 : "\u2013") + "/" + STEP_COUNT, x + w, 83, 9,
+        cur.step < 0 ? C.dim : cur.sure ? C.red : C.warm, "right");
+
+    var unit = unitState(transport, state.source);
+    hollow(x, 94, w, 22, PERF_STYLE[unit.tone]);
+    text("UNIT " + unit.word, x + w / 2, 109.5, 9, PERF_STYLE[unit.tone], "center", null, w - 8);
 }
 
 /** RESYNC: the unit restarts on Live's next bar line while playing, or is stopped at once while Live is stopped. */
@@ -1183,29 +1375,29 @@ function checkRealign(beat) {
 }
 
 function drawOrderStrip(t) {
-    var x = 158, y = 63, w = 416;
+    var x = ORDER_X, y = ORDER_Y, w = ORDER_W;
     if (state.page !== "play") return drawEditorBar(t, x, y);
     var conf = stepConfidence({seq: program.seq, source: state.source, state: transportState(transport)});
     var colour = conf === "SENT" ? C.green : conf === "PREDICTED" ? C.amber : C.dim;
-    var bw = text(conf, x + w, y + 9, 5.6, colour, "right");
+    var bw = text(conf, x + w, y + 10, 5.6, colour, "right");
     var order = shownOrder();
     var cur = currentStep();
     if (!order) {
         var why = state.pattern === 5 ? "RANDOM: A NEW STEP EVERY BEAT \u2014 NOT PREDICTABLE"
             : program.seq ? "" : state.pattern === 4 ? "UNIT'S SHUFFLE ORDER LIVES IN THE UNIT (NEW ON EACH PICK)"
             : "UNIT PLAYS ITS SAVED CUSTOM ORDER (NOT READABLE)";
-        text(why, x, y + 9, 5.6, C.engrave, "left");
+        text(why, x, y + 10, 5.6, C.engrave, "left", null, w - bw - 10);
         return;
     }
     var cell = Math.min(22, (w - bw - 14) / order.length);
     for (var i = 0; i < order.length; i++) {
         var cx = x + i * cell;
         var on = cur.index === i && transport.playing;
-        if (on) glow(cx + cell / 2 - 1, y + 6, cell, C.red, cur.sure ? 0.8 : 0.45);
+        if (on) glow(cx + cell / 2 - 1, y + 7, cell, C.red, cur.sure ? 0.8 : 0.45);
         setc(on ? (cur.sure ? C.red : [0.75, 0.2, 0.15, 1]) : [0.20, 0.20, 0.22, 1]);
-        roundRect(cx, y, cell - 3, 12, 2);
-        mgraphics.fill();
-        text(String(order[i] + 1), cx + (cell - 3) / 2, y + 8.6, 6.4, on ? C.white : C.engrave, "center");
+        roundRect(cx, y, cell - 3, 14, 2);
+        gfx.fill();
+        text(String(order[i] + 1), cx + (cell - 3) / 2, y + 10.4, 6.4, on ? C.white : C.engrave, "center");
     }
 }
 
@@ -1218,17 +1410,15 @@ function drawEditorBar(t, x, y) {
             ["RESEND CCs", "resend"]];
     var kx = x;
     for (var i = 0; i < actions.length; i++) {
-        var kw = actions[i][0].length * 4.2 + 12;
+        var kw = actions[i][0].length * 5.4 + 12;
         var lit = actions[i][1] === "swing" ? program.swing : actions[i][1] === "ppqn" + program.ppqn ? 1 : 0;
-        key(kx, y, kw, 13, actions[i][0], {lit: lit, color: C.red, size: 5.4, pressed: pressed("act" + i, t)});
-        hit("action", kx, y, kw, 13, {name: actions[i][1], i: i});
+        key(kx, y, kw, EDIT_KEY_H, actions[i][0], {lit: lit, color: C.red, pressed: pressed("act" + i, t)});
+        hit("action", kx, y, kw, EDIT_KEY_H, {name: actions[i][1], i: i});
         kx += kw + 4;
     }
     kx += 4;
-    key(kx, y, 34, 13, "RETURN", {size: 5.4, pressed: pressed("return", t)});
-    hit("page", kx, y, 34, 13, 0);
-    text(state.page === "setup" ? "PPQN + CHANNEL: copy the unit's own settings" : "edits the APP sequencer \u2014 "
-        + "the unit's menu can't be reached over MIDI", kx + 40, y + 9, 4.6, C.dim, "left", null, HINT_END - kx - 40);
+    key(kx, y, 48, EDIT_KEY_H, "RETURN", {pressed: pressed("return", t)});
+    hit("page", kx, y, 48, EDIT_KEY_H, 0);
 }
 
 function stepInPattern(s) {
@@ -1237,7 +1427,7 @@ function stepInPattern(s) {
 }
 
 function drawSteps(t) {
-    var g = mgraphics;
+    var g = gfx;
     var cur = currentStep();
     for (var s = 0; s < STEP_COUNT; s++) {
         var x = STEP_X + s * STEP_W, bx = x + 5, by = STEP_Y + 7, bw = STEP_W - 10, bh = 32;
@@ -1251,12 +1441,12 @@ function drawSteps(t) {
         drawStepCap(bx + bw / 2, by + bh / 2 + 3, heat, inPattern, press, sel);
         if (program.repeat[s] > 1) {
             setc(C.violet);
-            roundRect(bx + bw - 11, by - 4, 14, 9, 4);
+            roundRect(bx + bw - 12, by - 5, 18, 11, 5);
             g.fill();
-            text("\xd7" + program.repeat[s], bx + bw - 4, by + 3, 5.4, [0.1, 0.05, 0.2, 1], "center");
+            text("\xd7" + program.repeat[s], bx + bw - 3, by + 3.5, 5.5, [0.1, 0.05, 0.2, 1], "center");
         }
         if (playing && program.seq && state.repeatRun > 1) {
-            text("REP " + state.repeatRun, bx + bw / 2, by - 5, 4.8, C.violet, "center");
+            text("REP " + state.repeatRun, bx + bw / 2 - 6, by - 4, 5.5, C.violet, "center");
         }
         hit("step", bx, by, bw, bh, s);
         drawUnderStep(s, x, STEP_Y + 43, STEP_W);
@@ -1265,7 +1455,7 @@ function drawSteps(t) {
 
 // A round red cap: matte when idle, dimmed outside the pattern, backlit while it is the playing/flashed step.
 function drawStepCap(cx, cy, heat, inPattern, press, sel) {
-    var g = mgraphics;
+    var g = gfx;
     var r = 12;
     if (heat > 0) glow(cx, cy, r * 2.4, C.redGlow, heat * 0.8);
     setc([0, 0, 0, 0.6]);
@@ -1287,7 +1477,7 @@ function drawStepCap(cx, cy, heat, inPattern, press, sel) {
 
 // The editor lane under each step: microtiming marker, repeat pips, or the step's note.
 function drawUnderStep(s, x, y, w) {
-    var g = mgraphics;
+    var g = gfx;
     var cx = x + w / 2;
     var page = state.page;
     if (page === "timing" || page === "play") {
@@ -1317,7 +1507,7 @@ function drawUnderStep(s, x, y, w) {
         g.rectangle(cx + half * m / MICRO_MAX - 1.5, y + 1, 3, lane - 2);
         g.fill();
         if (page === "timing") {
-            text(signed(m), cx, y + lane + 8, 6, colour, "center");
+            text(signed(m), cx, y + lane + 9, 6, colour, "center");
             hit("micro", cx - half - 2, y, half * 2 + 4, lane + 12, s);
         }
     }
@@ -1328,36 +1518,35 @@ function drawUnderStep(s, x, y, w) {
             roundRect(px, y + 2, 4, 9, 1.5);
             g.fill();
         }
-        text("\xd7" + program.repeat[s], cx, y + 20, 6, C.violet, "center");
+        text("\xd7" + program.repeat[s], cx, y + 21, 6, C.violet, "center");
         hit("repeat", cx - 20, y, 40, 22, s);
     }
     if (page === "custom") {
         var uses = program.custom.filter(function (v) { return v === s; }).length;
-        text(uses ? "\xd7" + uses + " in order" : "\u2014", cx, y + 9, 5.4, uses ? C.cyan : C.dim, "center");
+        text(uses ? "\xd7" + uses + " used" : "\u2014", cx, y + 10, 5.5, uses ? C.cyan : C.dim, "center", null, w - 4);
     }
     if (page === "setup") {
         var pitch = STEP_PITCHES[s];
-        text("note " + noteInfo(pitch).name + " (" + pitch + ")", cx, y + 9, 5, C.dim, "center");
+        text(noteInfo(pitch).name + " \xb7 " + pitch, cx, y + 10, 5.5, C.dim, "center", null, w - 4);
     }
 }
 
 function drawSourceSwitch(t) {
-    var g = mgraphics;
-    var x = 592, y = 10, w = 176;
-    text("CLOCK SWITCH  (set to match the unit)", x, y + 4, 4.8, C.dim, "left");
+    var g = gfx;
+    var x = SWITCH_X, y = SWITCH_Y, w = SWITCH_W;
     for (var i = 0; i < SOURCES.length; i++) {
         var px = x + 14 + i * SWITCH_STEP;
-        led(px - 7, y + 15, 2.2, i === 0 ? C.green : C.amber, state.source === i ? 1 : 0);
-        text(["MIDI CLOCK", "EXTERNAL", "INTERNAL"][i], px, y + 17, 5.6, state.source === i ? C.white : C.engrave,
-            "left", null, SWITCH_STEP - 14);
-        hit("source", px - 12, y + 8, 56, 14, i);
+        led(px - 7, y + 17, 3.5, i === 0 ? C.green : C.amber, state.source === i ? 1 : 0);
+        text(SWITCH_LABELS[i], px, y + 20.5, 5.5, state.source === i ? C.white : C.engrave, "left", null,
+            SWITCH_STEP - 12);
+        hit("source", px - 12, y + 9, SWITCH_STEP, 16, i);
     }
     setc([0, 0, 0, 0.6]);
-    roundRect(x + 4, y + 24, w - 8, 6, 3);
+    roundRect(x + 4, y + 26, w - 8, 6, 3);
     g.fill();
     var lever = x + 14 + state.source * SWITCH_STEP + 14;
     linear(lever - 8, 0, lever + 8, 0, [[0, [0.55, 0.55, 0.58, 1]], [1, [0.25, 0.25, 0.27, 1]]]);
-    roundRect(lever - 8, y + 22, 16, 10, 2);
+    roundRect(lever - 8, y + 24, 16, 10, 2);
     g.fill();
 }
 
@@ -1366,18 +1555,17 @@ function knobAngle(i, count) {
 }
 
 function drawKnob(k, value, t) {
-    var g = mgraphics;
+    var g = gfx;
     var cx = k.cx, cy = KNOB_Y;
     var ccOff = state.source !== 0;
     var ignored = k.id === "length" && state.pattern === CUSTOM_PATTERN && !program.seq;
-    text(k.label, cx, cy - 31, 5.8, C.engrave, "center", null, KNOB_LABEL_W);
-    text("CC" + k.cc + (ccOff ? " OFF" : ""), cx, cy - 23.5, 4.6, ccOff ? C.amber : C.dim, "center");
+    text("CC" + k.cc + (ccOff ? " OFF" : ""), cx, cy - 22.5, 5.5, ccOff ? C.amber : C.dim, "center");
     for (var i = 0; i < k.count; i++) {
         var a = knobAngle(i, k.count);
         var px = cx + Math.cos(a) * (KNOB_R + 5), py = cy + Math.sin(a) * (KNOB_R + 5);
-        if (i === value) glow(px, py, 5, k.color, 0.9);
-        setc(i === value ? k.color : [0.32, 0.32, 0.35, 1]);
-        circle(px, py, i === value ? 1.8 : 1.1);
+        if (i === value) glow(px, py, 6, k.color, 0.9);
+        setc(i === value ? k.color : [0.36, 0.36, 0.39, 1]);
+        circle(px, py, i === value ? 2.2 : 1.5);
         g.fill();
     }
     setc([0, 0, 0, 0.6]);
@@ -1400,43 +1588,46 @@ function drawKnob(k, value, t) {
     g.stroke();
     var label = k.id === "length" ? (ignored ? "CUSTOM" : String(value + 1)) : k.id === "pattern" ? PATTERN_SHORT[value]
         : CLOCK_LABELS[value];
-    text(label, cx, cy + KNOB_R + 13, 7, ignored ? C.dim : k.color, "center");
+    text(label, cx, cy + KNOB_R + 14, 7, ignored ? C.dim : k.color, "center", null, KNOB_LABEL_W + 8);
     hit("knob", cx - KNOB_R - 6, cy - KNOB_R - 6, KNOB_R * 2 + 12, KNOB_R * 2 + 20, k);
 }
 
 function drawClockInfo(t) {
-    var x = 592, y = 128;
-    var src = state.source;
-    var bpm = src === 0 ? formatTempo(state.tempo) : "\u2014";
-    var bx = x + text(bpm, x, y + 12, 15, src === 0 ? C.white : C.dim, "left", "Menlo Bold") + 5;   // labels follow the number
-    if (src === 0) hit("tempo", x - 2, y - 4, bx - x, 20);
-    var bw = x + PANEL_RIGHT - bx;
-    text(src === 0 ? "BPM (Live)" : src === 1 ? "TRIGGER IN" : "TEMPO KNOB", bx, y + 4, 5.2, C.engrave, "left", null, bw);
-    var rate = src === 0 ? formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn)) + " steps/min" : "";
-    text(src === 0 ? CLOCK_LABELS[state.clock] + "  \u2192  " + rate : "unit clock: not visible over MIDI", bx, y + 12,
-        5.2, src === 0 ? C.violet : C.dim, "left", null, bw);
-    text("unit PPQN " + program.ppqn + " (SETUP)  \xb7  Live sends 24", x, y + 26, 4.8, C.dim, "left");
+    var x = CLOCK_INFO_X, y = 132, w = CLOCK_INFO_W;
+    if (state.source === 0) {
+        var rate = formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn));
+        text("CLOCK " + CLOCK_LABELS[state.clock] + " \u2192 " + rate + " steps/min", x, y, 5.5, C.violet, "left", null, w);
+    } else {
+        text("UNIT CLOCK: " + (state.source === 1 ? "TRIGGER IN" : "TEMPO KNOB"), x, y, 5.5, C.engrave, "left", null, w);
+    }
+    text(state.source === 0 ? "PPQN: unit " + program.ppqn + " (SETUP) \xb7 Live 24" : "not visible over MIDI", x, y + 13,
+        5.5, C.dim, "left", null, w);
 }
 
 /** Greys the whole panel while the unit can't be reached; drawing only, so every control still works. */
 function drawOffline() {
     var status = connectionStatus(state.ports, state.routeName);
     if (!status.known || status.ok) return;
-    var g = mgraphics;
+    var g = gfx;
     setc(OFFLINE_DIM);
     roundRect(0.5, 0.5, VW - 1, VH - 1, 7);
     g.fill();
     var label = "NOT CONNECTED  \xb7  " + status.reason;
     g.select_font_face("Arial Bold");
-    g.set_font_size(5 + FONT_BUMP);
-    var w = g.text_measure(label)[0] + 14;
+    g.set_font_size(Math.max(MIN_TEXT, 5.5 + FONT_BUMP));
+    var w = g.text_measure(label)[0] + 16;
     setc([0, 0, 0, 0.75]);
-    roundRect(OFFLINE_LABEL_X - w / 2, OFFLINE_LABEL_Y - 9, w, 12, 6);
+    roundRect(OFFLINE_LABEL_X - w / 2, OFFLINE_LABEL_Y - 10, w, 14, 7);
     g.fill();
-    text(label, OFFLINE_LABEL_X, OFFLINE_LABEL_Y, 5, C.amber, "center");
+    text(label, OFFLINE_LABEL_X, OFFLINE_LABEL_Y, 5.5, C.amber, "center");
 }
 
 // ================================================================== paint
+
+// Hit rects depend only on what is laid out: the page and the clock source (the tempo readout).
+function layoutKey() {
+    return state.page + "|" + state.source;
+}
 
 function paint() {
     var g = mgraphics;
@@ -1445,16 +1636,20 @@ function paint() {
     view.scale = Math.min(size[0] / VW, size[1] / VH);
     view.ox = (size[0] - VW * view.scale) / 2;
     view.oy = (size[1] - VH * view.scale) / 2;
-    hits = [];
+    collectHits = layoutKey() !== state.hitsKey;
+    if (collectHits) {
+        hits = [];
+        state.hitsKey = layoutKey();
+    }
     g.save();
     g.translate(view.ox, view.oy);
     g.scale(view.scale, view.scale);
-    drawShell();
+    paintShell(g);
     drawRun(t);
     drawStatus(t);
     drawLcd(t);
     drawPageKeys(t);
-    drawSyncKeys(t);
+    drawStrip(t);
     drawOrderStrip(t);
     drawSteps(t);
     drawSourceSwitch(t);
@@ -1462,6 +1657,7 @@ function paint() {
     drawClockInfo(t);
     drawOffline();
     g.restore();
+    collectHits = false;
 }
 
 // ================================================================== input
@@ -1572,7 +1768,7 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
         state.pressAt["act" + h.arg.i] = t;
         runAction(h.arg.name);
     }
-    mgraphics.redraw();
+    wake();
 }
 onclick.local = 1;
 
@@ -1626,7 +1822,10 @@ function onwheel(x, y, wheelX, wheelY, cmd, shift, capslock, option, ctrl) {
 }
 onwheel.local = 1;
 
+// A new box size: hits stay valid (design coordinates), the shell cache is redrawn at the new resolution.
 function onresize() {
+    shell = null;
+    state.hitsKey = null;
     mgraphics.redraw();
 }
 onresize.local = 1;

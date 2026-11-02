@@ -8,8 +8,11 @@ function rgba(c) {
     return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${c[3].toFixed(3)})`;
 }
 
+let surfaces = 0;   // gradient ids stay unique across offscreen images
+
 class SvgGraphics {
     constructor(w, h) {
+        this.id = surfaces++;
         this.size = [w, h];
         this.out = [];
         this.defs = [];
@@ -34,7 +37,14 @@ class SvgGraphics {
     set_line_cap() {}
     select_font_face(f) { this.font = f; }
     set_font_size(s) { this.fontSize = s; }
-    text_measure(s) { return [String(s).length * this.fontSize * (this.font.indexOf("Menlo") >= 0 ? 0.6 : 0.56), this.fontSize]; }
+    // Close to Arial Bold's real advance widths (caps are wide), so eliding and previews match Max; Menlo is mono.
+    text_measure(s) {
+        const mono = this.font.indexOf("Menlo") >= 0;
+        const em = Array.from(String(s)).reduce((sum, c) => sum + (mono ? 0.6 : /[A-Z]/.test(c) ? (c === "I" ? 0.28 : c === "M" || c === "W" ? 0.83 : 0.72)
+            : /[a-z]/.test(c) ? (/[ijlft]/.test(c) ? 0.3 : /[mw]/.test(c) ? 0.85 : 0.6) : /[0-9]/.test(c) ? 0.56
+            : c === " " ? 0.28 : /[·.,:'!|]/.test(c) ? 0.28 : 0.58), 0);
+        return [em * this.fontSize, this.fontSize];
+    }
     move_to(x, y) { this.num(x, y); this.path += `M${x} ${y} `; this.cursor = [x, y]; }
     line_to(x, y) { this.num(x, y); this.path += `L${x} ${y} `; }
     rectangle(x, y, w, h) { this.num(x, y, w, h); this.path += `M${x} ${y} h${w} v${h} h${-w} Z `; }
@@ -52,7 +62,7 @@ class SvgGraphics {
     pattern_create_linear(x1, y1, x2, y2) { return this.gradient(`<linearGradient gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"`, "linearGradient"); }
     pattern_create_radial(cx, cy, r0, cx1, cy1, r1) { return this.gradient(`<radialGradient gradientUnits="userSpaceOnUse" cx="${cx1}" cy="${cy1}" r="${r1}" fx="${cx}" fy="${cy}"`, "radialGradient"); }
     gradient(open, tag) {
-        const id = `g${this.defs.length}`;
+        const id = `s${this.id}g${this.defs.length}`;
         const stops = [];
         const self = this;
         const def = {id, stops};
@@ -74,6 +84,14 @@ class SvgGraphics {
         const fam = /Menlo/.test(this.font) ? "Menlo, monospace" : "Arial, Helvetica, sans-serif";
         this.texts.push(String(s));
         this.out.push(`<text x="${this.cursor[0]}" y="${this.cursor[1]}" transform="${this.transform}" font-family="${fam}" font-weight="${bold}" font-size="${this.fontSize}" fill="${this.source}">${esc}</text>`);
+    }
+    // An Image made from an offscreen MGraphics: its drawing, nested under the current transform.
+    image_surface_draw(img) {
+        this.calls++;
+        const src = img.mg;
+        src.defs.forEach(d => this.defs.push(d));
+        this.texts.push(...src.texts);
+        this.out.push(`<g transform="${this.transform}">${src.out.join("\n")}</g>`);
     }
     num() {
         for (const v of arguments) if (!Number.isFinite(v)) throw new Error("non-finite coordinate " + v);
@@ -100,7 +118,7 @@ function load(file, opts) {
     opts = opts || {};
     const out = [];
     const live = Object.assign({is_playing: 0, current_song_time: 0, tempo: 120, calls: [], apis: []}, opts.live || {});
-    const g = new SvgGraphics(opts.width || 780, opts.height || 169);
+    const g = new SvgGraphics(opts.width || 960, opts.height || 169);
     const tasks = [];
     function LiveAPI(cb, path) {
         this.cb = cb;
@@ -119,7 +137,9 @@ function load(file, opts) {
     Task.prototype.repeat = function () {};
     Task.prototype.cancel = function () {};
     const ctx = {
-        mgraphics: g, Task, LiveAPI, post() {}, notifyclients() { ctx.notified = (ctx.notified || 0) + 1; },
+        mgraphics: g, Task, LiveAPI, post() {},
+        MGraphics: function (w, h) { const mg = new SvgGraphics(w, h); mg.begin(); ctx.offscreen = (ctx.offscreen || 0) + 1; return mg; },
+        Image: function (mg) { this.mg = mg; }, notifyclients() { ctx.notified = (ctx.notified || 0) + 1; },
         outlet(n) { out.push([n].concat(Array.prototype.slice.call(arguments, 1).reduce((a, x) => a.concat(x), []))); },
         arrayfromargs(args) { return Array.prototype.slice.call(args); },
         Math, Date, Number, String, Array, Object, isFinite, JSON

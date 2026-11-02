@@ -46,3 +46,12 @@
   parameters once, at live.thisdevice, after Live's recall.
 - **Push banks are written into the patcher's parameter table** (`parameters.parameterbanks`, names = longnames), not
   built at run time with [live.banks]: static, diffable, tested. Not yet checked on a Push (**[U]** key format).
+- **960 px wide, nothing under 8.5 px.** The extra 180 px hold the shared SYNC/TRANSPORT strip and a status column
+  that doesn't shrink text. Labels never shrink below 8.5 px; a long one is cut with "…" (`elideText`). State words
+  are 12 px, keys 16-18 px tall, LEDs r ≥ 3.5. The node stub measures text with Arial Bold-like widths so the cut
+  happens in tests and previews where it would in Max.
+- **Redraw on change.** The frame task only polls Live's song position (33 ms playing, 250 ms idle) and repaints when
+  the shown state changes (`shownKey`) or something animates (press, flash, pending blink, beat pulse); events repaint
+  directly. The static shell is drawn once into a 2x offscreen image (`MGraphics` + `Image`); hit rects are rebuilt
+  only when the page or clock source changes. Same look and behaviour, a fraction of the main-thread paints.
+

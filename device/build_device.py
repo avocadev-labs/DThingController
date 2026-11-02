@@ -31,7 +31,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = "D-Thing"
-W, H = 780, 169
+W, H = 960, 169  # wide enough for the shared SYNC/TRANSPORT strip at readable sizes
 LOAD_GATE_MS = 1000  # Live recalls parameters while loading; nothing reaches the hardware until this has passed
 PANEL_JS = "dthing_panel.js"
 ENGINE_JS = "dthing_engine.js"

@@ -216,7 +216,8 @@ const echoToggles = d => msgs(d).filter(x => ["link", "follow", "seq", "swing"].
 const has = (d, msg) => msgs(d).some(x => same(x, msg));
 
 let d = panel();
-check(d.live.apis.length === 2 && d.tasks.length === 1, "init: observes Live's transport and tempo, starts the frame task");
+check(d.live.apis.length === 4 && d.tasks.length === 1,
+    "init: observes Live's transport, tempo and time signature, starts the frame task");
 d.out.length = 0;
 d.ctx.param("length", 3);
 d.ctx.param("pattern", 2);
@@ -231,7 +232,7 @@ d.ctx.param("pattern", 4);
 check(same(d.ctx.state.pattern, 4), "re-sending Shuffle doesn't reshuffle");
 
 function stepXY(s) {
-    return [160 + s * 52 + 26, 92 + 7 + 16];
+    return [180 + s * 52 + 26, 92 + 7 + 16];
 }
 d = panel();
 d.out.length = 0;
@@ -301,9 +302,9 @@ check(d.ctx.program.repeat[5] === 2, "REPEAT: a step key counts up");
 
 d = panel();
 d.out.length = 0;
-d.ctx.onwheel(618, 80, 0, -1, 0, 0, 0, 0, 0);
+d.ctx.onwheel(662, 84, 0, -1, 0, 0, 0, 0, 0);
 check(has(d, ["length", 6]), "wheel on LENGTH steps the parameter down");
-d.ctx.onclick(670, 26, 1, 0, 0, 0, 0, 0);
+d.ctx.onclick(705, 26, 1, 0, 0, 0, 0, 0);
 check(has(d, ["source", 1]), "clicking EXTERNAL sets the CLOCK SWITCH parameter");
 const stored = d.ctx.getvalueof();
 let d2 = panel();
@@ -311,8 +312,9 @@ d2.ctx.setvalueof.apply(null, stored.map((v, i) => i === 1 ? 1 : v));
 check(d2.ctx.program.seq === 1, "the stored program is restored from Live");
 
 // Every page × mode × clock × transport state draws without errors and with finite geometry.
+const smallestFont = g => Math.min(...g.out.join("\n").match(/font-size="[\d.]+"/g).map(f => Number(f.slice(11, -1))));
 d = panel({width: 1170, height: 254});
-let drawn = 0;
+let drawn = 0, minFont = Infinity;
 ["play", "custom", "timing", "repeat", "setup"].forEach(pg => [0, 1].forEach(seq => [0, 1, 2].forEach(src =>
     [0, 1].forEach(pl => [0, 2, 5, 6].forEach(pat => {
         d.ctx.state.page = pg;
@@ -322,10 +324,11 @@ let drawn = 0;
         d.live.notify("is_playing", pl);
         d.live.current_song_time = pl ? 7.3 : 0;
         d.frame();
-        d.paint();
+        minFont = Math.min(minFont, smallestFont(d.paint()));
         drawn++;
     })))));
 check(drawn === 240, "240 panel states painted without errors (also at 1.5x size)");
+check(minFont === Infinity || minFont >= 8.5, `no label below 8.5 px in any state (smallest ${minFont})`);
 
 // The BPM readout sets Live's tempo (drag / wheel, Shift x10, clamped); Live's tempo changes show up in it.
 d = panel();
@@ -402,6 +405,56 @@ check(d2.ctx.program.seq === 1 && d2.ctx.program.link === 0, "and ends up as it 
 d2.out.length = 0;
 d2.ctx.bang();
 check(!has(d2, ["seq", 1]), "the migration runs once");
+
+// Readability floor + the shared SYNC/TRANSPORT strip.
+d = panel();
+check(m.elideText("SENT · WAITING FOR LIVE", 40, x => x.length * 5) === "SENT ·…", "long labels are cut with …");
+check(m.barBeat(0, 4, 4) === "1.1" && m.barBeat(5.5, 4, 4) === "2.2" && m.barBeat(3, 6, 8) === "2.1", "bar.beat in 4/4 and 6/8");
+check(d.ctx.hits.filter(h => ["page", "seq", "link", "follow", "realign", "source"].indexOf(h.id) >= 0)
+    .every(h => h.h >= 16), "every key is at least 16 px tall");
+d.live.notify("is_playing", 1);
+d.live.current_song_time = 6.2;
+d.frame();
+let texts = d.paint().texts;
+check(texts.indexOf("UNIT RUNNING") >= 0 && texts.indexOf("2.3") >= 0 && texts.indexOf("STEP 7/8") >= 0,
+    `strip while playing: unit state (assumed), bar.beat, predicted step: ${texts.filter(x => /UNIT|STEP|\./.test(x))}`);
+check(["SYNC BPM", "SYNC RUN", "RESYNC", "120.0"].every(x => texts.indexOf(x) >= 0), "strip: BPM + SYNC BPM / RUN / RESYNC");
+d.ctx.param("source", 1);
+check(d.paint().texts.indexOf("UNIT OWN CLOCK") >= 0, "EXT clock: the unit runs on its own clock");
+check(m.unitState(m.createTransport(), 0).tone === "off" && m.liveTone(m.createTransport()) === "off",
+    "colour language: nothing known yet = off");
+
+// Redraw only on change: idle frames don't repaint; the shell is cached; hit rects survive plain repaints.
+d = panel();
+d.frame();
+d.frame();
+let redraws = d.g.redraws;
+d.frame();
+d.frame();
+check(d.g.redraws === redraws, "idle: frames poll Live but don't repaint");
+check(d.tasks[0].interval === 250, "idle: the frame task slows to 250 ms");
+d.live.notify("is_playing", 1);
+check(d.tasks[0].interval === 33, "Live starts: back to 33 ms");
+d.live.current_song_time = 0.5;
+d.frame();
+redraws = d.g.redraws;
+d.live.current_song_time = 0.6;
+d.frame();
+check(d.g.redraws === redraws, "playing between steps, pulse settled: no repaint");
+d.live.current_song_time = 1.05;
+d.frame();
+check(d.g.redraws === redraws + 1, "the next step (and beat pulse) repaints");
+const hitsBefore = d.ctx.hits;
+d.paint();
+d.paint();
+check(d.ctx.hits === hitsBefore && d.ctx.offscreen === 1, "repaints reuse the hit rects and the cached 2x shell");
+check(d.paint().texts.indexOf("never a reply") >= 0, "the cached shell is drawn");
+d.ctx.state.page = "setup";
+d.paint();
+check(d.ctx.hits !== hitsBefore && d.ctx.hits.some(h => h.id === "action"), "a page change rebuilds the hit rects");
+d.ctx.onresize();
+d.paint();
+check(d.ctx.offscreen === 2, "a resize redraws the shell cache");
 
 // ------------------------------------------------------------------ panel: connection overlay
 function scan(dev, names) {
