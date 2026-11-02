@@ -27,6 +27,8 @@ Edit `device/build_device.py` and `device/js/*.js`. Never edit the generated `D-
   turns it into Start/Continue/Stop. The unit only follows in MIDI Clock; its own RUN button is never seen.
 - **LCD**: pattern and length (top right) like the unit, then clock source, Live BPM (`*` when a clock factor applies),
   factor and run state. Sent CCs and incoming clip notes show briefly on row 2.
+- **BPM readout** (bottom right): shows Live's tempo and, in MIDI Clock, sets it too: drag it up/down or scroll on it
+  (Shift = 10 BPM steps). The unit follows through Live's MIDI clock.
 - **Order strip**: one cycle of the step order, with the current position lit, and a label saying how sure the light
   is (PREDICTED / SENT / UNIT CLOCK / READY).
 - **Step keys 1–8**: PLAY page = play that step (MIDI Mode note). LED + red cap = current step (bright = really sent,

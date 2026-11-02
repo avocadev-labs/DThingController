@@ -37,6 +37,9 @@ var C = {
     lcdText: [0.94, 0.97, 1.0, 1], lcdCell: [0.45, 0.60, 1.0, 0.30], lcdBezel: [0.58, 0.60, 0.64, 1], capTop: [0.25, 0.25, 0.27, 1],
     capBottom: [0.12, 0.12, 0.13, 1], warm: [1.0, 0.78, 0.45, 1]
 };
+var TEMPO_DRAG_PX = 3;  // vertical pixels per BPM when dragging the readout
+var MIN_TEMPO = 20;     // Live's tempo range
+var MAX_TEMPO = 999;
 var KNOB_LABEL_W = 56;  // knobs sit 62 apart
 var PANEL_RIGHT = 176;  // width of the right-hand column from its left edge
 var SWITCH_STEP = 58;   // spacing of the CLOCK SWITCH positions
@@ -94,6 +97,13 @@ function onSong(args) {
     if (event === "stop") send("engine", "transport", 0);
     if (event) state.engineAtTop = false;
     mgraphics.redraw();
+}
+
+/** The BPM readout doubles as Live's tempo control; the D-Thing follows through Live's MIDI clock. */
+function setTempo(bpm) {
+    if (!song) return;
+    state.tempo = clamp(Math.round(bpm), MIN_TEMPO, MAX_TEMPO);
+    song.set("tempo", state.tempo);
 }
 
 function onTempo(args) {
@@ -736,6 +746,7 @@ function drawClockInfo(t) {
     var src = state.source;
     var bpm = src === 0 ? formatTempo(state.tempo) : "—";
     var bx = x + text(bpm, x, y + 12, 15, src === 0 ? C.white : C.dim, "left", "Menlo Bold") + 5;   // labels follow the number
+    if (src === 0) hit("tempo", x - 2, y - 4, bx - x, 20);
     var bw = x + PANEL_RIGHT - bx;
     text(src === 0 ? "BPM (Live)" : src === 1 ? "TRIGGER IN" : "TEMPO KNOB", bx, y + 4, 5.2, C.engrave, "left", null, bw);
     var rate = src === 0 ? formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn)) + " steps/min" : "";
@@ -854,6 +865,8 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
         programChanged();
     } else if (h.id === "knob") {
         drag = {id: "knob", knob: h.arg, y: y, start: knobValue(h.arg)};
+    } else if (h.id === "tempo") {
+        drag = {id: "tempo", y: y, start: Math.round(state.tempo)};
     } else if (h.id === "page") {
         state.pressAt["page" + h.arg] = t;
         state.pressAt["return"] = t;
@@ -882,6 +895,8 @@ function ondrag(x, y, button, cmd, shift, capslock, option, ctrl) {
     }
     if (drag.id === "knob") {
         setKnob(drag.knob, drag.start + Math.round((drag.y - y) / (KNOB_DRAG_PX * view.scale)));
+    } else if (drag.id === "tempo") {
+        setTempo(drag.start + Math.round((drag.y - y) / (TEMPO_DRAG_PX * view.scale)));
     } else if (drag.id === "micro") {
         setMicro(program, drag.step, drag.start + Math.round((x - drag.x) / view.scale * (shift ? 0.25 : 1)));
         state.sel = drag.step;
@@ -907,6 +922,7 @@ function onwheel(x, y, wheelX, wheelY, cmd, shift, capslock, option, ctrl) {
     if (!found || wheelY === 0) return;
     var h = found.hit, dir = wheelY > 0 ? 1 : -1;
     if (h.id === "knob") setKnob(h.arg, knobValue(h.arg) + dir);
+    else if (h.id === "tempo") setTempo(Math.round(state.tempo) + dir * (shift ? 10 : 1));
     else if (h.id === "micro" || (h.id === "step" && state.page === "timing")) {
         setMicro(program, h.arg, program.micro[h.arg] + dir * (shift ? 5 : 1));
         state.sel = h.arg;

@@ -302,5 +302,23 @@ let drawn = 0;
     })))));
 check(drawn === 240, "240 panel states painted without errors (also at 1.5x size)");
 
+// The BPM readout sets Live's tempo (drag / wheel, Shift x10, clamped); Live's tempo changes show up in it.
+d = panel();
+const tempoHit = () => d.ctx.hits.find(h => h.id === "tempo");
+const atTempo = () => { const h = tempoHit(); return [(h.x + 4) * d.ctx.view.scale + d.ctx.view.ox, (h.y + 4) * d.ctx.view.scale + d.ctx.view.oy]; };
+const [tx, ty] = atTempo();
+d.ctx.onclick(tx, ty, 1, 0, 0, 0, 0, 0);
+d.ctx.ondrag(tx, ty - 30, 1, 0, 0, 0, 0, 0);
+check(d.live.tempo === 130, "dragging the BPM readout up 30 px sets Live to 130");
+d.ctx.ondrag(tx, ty - 30, 0, 0, 0, 0, 0, 0);
+d.ctx.onwheel(tx, ty, 0, -1, 0, 1, 0, 0, 0);
+check(d.live.tempo === 120, "Shift+wheel steps 10 BPM");
+d.live.notify("tempo", 999);
+d.ctx.onwheel(tx, ty, 0, 1, 0, 0, 0, 0, 0);
+check(d.live.tempo === 999 && d.ctx.state.tempo === 999, "clamped at Live's 999 BPM; Live's tempo shows in the readout");
+d.ctx.state.source = 1;
+d.paint();
+check(!tempoHit(), "with the unit on EXTERNAL/INTERNAL clock the readout is not a tempo control");
+
 console.log(`\n${failures.length ? "FAILED " + failures.length : "ALL PASS"}`);
 process.exit(failures.length ? 1 : 0);

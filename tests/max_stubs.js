@@ -109,6 +109,7 @@ function load(file, opts) {
     }
     LiveAPI.prototype.get = function (prop) { return [live[prop]]; };
     LiveAPI.prototype.call = function (fn) { live.calls.push(fn); };
+    LiveAPI.prototype.set = function (prop, value) { live.calls.push(`set ${prop} ${value}`); live[prop] = value; };
     Object.defineProperty(LiveAPI.prototype, "property", {set(p) { this.prop = p; }});
     live.notify = function (prop, value) {
         live[prop] = value;
