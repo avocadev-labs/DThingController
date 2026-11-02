@@ -27,7 +27,10 @@ var REPEAT_MAX = 8;
 var CUSTOM_MAX = 16;
 var GRID_PER_BEAT = 12;                                       // APP sequencer metro grid (40 ticks)
 var PENDING_TIMEOUT_MS = 800;                                 // a RUN command Live hasn't confirmed by then failed
-var PROGRAM_VERSION = 2;           // 2 added link + follow (SYNC BPM / SYNC RUN); version 1 still loads
+var PROGRAM_VERSION = 3;           // 3: seq/swing/link/follow belong to Live parameters; 2 added link + follow; 1 loads
+// Program fields that are Live parameters from version 3 on (automatable, mappable). The blob keeps a copy for the
+// APP sequencer; on load the parameter wins, and an older set's blob values are pushed into the new parameters.
+var PARAM_FIELDS = ["seq", "swing", "link", "follow"];
 var LCD_COLS = 20;
 
 function range(n) {
@@ -100,6 +103,23 @@ function isPermutation(list) {
 }
 
 /**
+ * True for a usable program stored before version 3, whose seq/swing/link/follow have no Live parameters yet.
+ * @param list  numbers from a stored Blob
+ */
+function isLegacyProgram(list) {
+    var v = [].concat(list || []);
+    var version = toInt(v[0], 0);
+    return (version === 1 || version === 2) && v.length === programHeadLength(version) + PROGRAM_BODY;
+}
+
+// Blob layout: a head (version + flags) and a body of step lists (see serializeProgram).
+var PROGRAM_BODY = 8 + 8 + 1 + CUSTOM_MAX + 8 + 8 + 8 + 1 + CUSTOM_MAX;
+
+function programHeadLength(version) {
+    return version === PROGRAM_VERSION || version === 2 ? 6 : version === 1 ? 4 : -1;
+}
+
+/**
  * Reads a stored program back, clamping every field; anything malformed yields the default program.
  * @param list  numbers from serializeProgram (possibly from an older or damaged set)
  * @return a program
@@ -107,9 +127,8 @@ function isPermutation(list) {
 function parseProgram(list) {
     var p = defaultProgram();
     var v = [].concat(list || []).map(function (x) { return toInt(x, 0); });
-    var body = 8 + 8 + 1 + CUSTOM_MAX + 8 + 8 + 8 + 1 + CUSTOM_MAX;
-    var head = v[0] === PROGRAM_VERSION ? 6 : v[0] === 1 ? 4 : -1;
-    if (head < 0 || v.length !== head + body) return p;
+    var head = programHeadLength(v[0]);
+    if (head < 0 || v.length !== head + PROGRAM_BODY) return p;
     var i = 1;
     function take(n) {
         var out = v.slice(i, i + n);
@@ -536,7 +555,8 @@ if (typeof module !== "undefined") {
     module.exports = {
         STEP_PITCHES: STEP_PITCHES, PATTERN_NAMES: PATTERN_NAMES, PATTERN_SHORT: PATTERN_SHORT, CLOCK_LABELS: CLOCK_LABELS, SOURCES: SOURCES,
         CLOCK_FACTORS: CLOCK_FACTORS, CLOCK_NORMAL: CLOCK_NORMAL, MICRO_MAX: MICRO_MAX, CUSTOM_MAX: CUSTOM_MAX, defaultProgram: defaultProgram,
-        serializeProgram: serializeProgram, parseProgram: parseProgram, setMicro: setMicro, setRepeat: setRepeat,
+        serializeProgram: serializeProgram, parseProgram: parseProgram, isLegacyProgram: isLegacyProgram,
+        PARAM_FIELDS: PARAM_FIELDS, setMicro: setMicro, setRepeat: setRepeat,
         customAppend: customAppend, customBackspace: customBackspace, editAction: editAction,
         shufflePermutation: shufflePermutation, ccValue: ccValue, optionForCc: optionForCc, patternOrder: patternOrder,
         createCursor: createCursor, advanceCursor: advanceCursor, offsetBeats: offsetBeats, slotGrid: slotGrid,
@@ -553,6 +573,7 @@ if (typeof module !== "undefined") {
 // it into MIDI Start/Continue/Stop for the unit. The unit has no MIDI out, so its own state is shown as assumed.
 // build_device.py prepends model.js. Inlet messages come from the patcher (see build_device.py); outlet 0 sends
 //   length|pattern|clock|source|channel <index>   -> the hidden Live parameters (which echo back here)
+//   link|follow|seq|swing <0|1>                   -> the SYNC BPM / SYNC RUN / APP SEQ / SWING parameters (echo back)
 //   cc <num> <value> / note <pitch> / resend      -> the MIDI builders
 //   engine <message\u2026>                             -> the APP sequencer
 // Connection inputs: "ports clear|append <name>|done" ([midiinfo], polled) and "routename <name>" (dthing_route.js).
@@ -621,7 +642,8 @@ var state = {
     page: "play", sel: 0, midiTo: {ok: false, text: "MIDI To: waiting for Live"},
     inAt: -1e9, outAt: -1e9, message: "", messageAt: -1e9, lastStep: -1, lastStepAt: -1e9, repeatRun: 1,
     flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false,
-    ports: null, portScan: null, routeName: null  // connection inputs; null = not reported yet
+    ports: null, portScan: null, routeName: null, // connection inputs; null = not reported yet
+    paramSeen: {}, legacy: null  // program fields echoed by their Live parameter; an older set's values to push
 };
 var program = defaultProgram();
 var transport = createTransport();
@@ -649,6 +671,7 @@ function bang() {
     frameTask.interval = FRAME_MS;
     frameTask.repeat();
     sendEngineAll();
+    pushLegacyProgram();
 }
 
 function onSong(args) {
@@ -711,16 +734,37 @@ function flashMessage(text) {
 
 /**
  * The hidden Live parameters echo every change here (clicks, automation, recall); the CC rows send their CC.
- * @param name   length | pattern | clock | source | channel
- * @param value  the parameter value (tab index, or channel 1-16)
+ * @param name   length | pattern | clock | source | channel | link | follow | seq | swing
+ * @param value  the parameter value (tab index, channel 1-16, or 0/1)
  */
 function param(name, value) {
-    if (name === "length") setLength(value);
+    if (PARAM_FIELDS.indexOf(name) >= 0) setProgramParam(name, value);
+    else if (name === "length") setLength(value);
     else if (name === "pattern") setPattern(value);
     else if (name === "clock") setClock(value);
     else if (name === "source") state.source = value;
     else if (name === "channel") state.channel = value;
     mgraphics.redraw();
+}
+
+// SYNC BPM / SYNC RUN / APP SEQ / SWING: the Live parameter is the source of truth; the program keeps a copy.
+function setProgramParam(name, value) {
+    state.paramSeen[name] = true;
+    if (program[name] === (value ? 1 : 0)) return;
+    program[name] = value ? 1 : 0;
+    programChanged();
+    afterSetting();
+}
+
+function toggleProgramParam(name) {
+    send(name, program[name] ? 0 : 1);
+}
+
+// A set saved before these were parameters: its blob values go into the new parameters once Live has loaded.
+function pushLegacyProgram() {
+    if (!state.legacy) return;
+    for (var i = 0; i < PARAM_FIELDS.length; i++) send(PARAM_FIELDS[i], state.legacy[PARAM_FIELDS[i]]);
+    state.legacy = null;
 }
 
 function setLength(i) {
@@ -815,8 +859,18 @@ function getvalueof() {
 }
 
 function setvalueof() {
-    program = parseProgram(arrayfromargs(arguments));
-    if (state.ready) sendEngineAll();
+    var stored = arrayfromargs(arguments);
+    var loaded = parseProgram(stored);
+    for (var i = 0; i < PARAM_FIELDS.length; i++) {   // fields already set by their parameter keep that value
+        var f = PARAM_FIELDS[i];
+        if (state.paramSeen[f]) loaded[f] = program[f];
+    }
+    state.legacy = isLegacyProgram(stored) ? parseProgram(stored) : null;
+    program = loaded;
+    if (state.ready) {
+        sendEngineAll();
+        pushLegacyProgram();
+    }
     mgraphics.redraw();
 }
 
@@ -1455,7 +1509,10 @@ function pressStep(s) {
 function runAction(name) {
     var kind = EDIT_PAGE_KIND[state.page];
     if (name === "undo") customBackspace(program);
-    else if (name === "swing") program.swing = program.swing ? 0 : 1;
+    else if (name === "swing") {
+        toggleProgramParam("swing");
+        return;
+    }
     else if (name === "zero" && state.page === "timing") setMicro(program, state.sel, 0);
     else if (name === "zero") setRepeat(program, state.sel, 1);
     else if (name === "clear" || name === "save" || name === "restore") {
@@ -1502,17 +1559,13 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
         state.page = PAGES[h.arg];
     } else if (h.id === "link" || h.id === "follow") {
         state.pressAt[h.id] = t;
-        program[h.id] = program[h.id] ? 0 : 1;
-        programChanged();
-        afterSetting();
+        toggleProgramParam(h.id);
     } else if (h.id === "realign") {
         state.pressAt.realign = t;
         startRealign();
     } else if (h.id === "seq") {
         state.pressAt.seq = t;
-        program.seq = program.seq ? 0 : 1;
-        programChanged();
-        afterSetting();
+        toggleProgramParam("seq");
     } else if (h.id === "source") {
         send("source", h.arg);
     } else if (h.id === "action") {

@@ -49,5 +49,8 @@ Edit `device/build_device.py` and `device/js/*.js`. Never edit the generated `D-
   (Avocado MIDI Hub has the cable under SYNTRX II / DB-01, not D-Thing). A switched-off D-Thing on a plugged-in cable
   can't be detected: the unit never answers.
 
-All earlier parameters remain as Live parameters (automation, Push): Length, Pattern, Clock Mult, Clock Switch, MIDI
-Channel, Resend, Step 1–8. Nothing is sent for the first second after loading, so opening a set doesn't push values.
+Live parameters (automation, Push, rack Macros): Length, Pattern, Clock Mult, Clock Switch, MIDI Channel, Resend,
+Step 1–8, and **Sync BPM, Sync Run, App Seq, Swing** (these four lived only in the saved program before; a set saved
+then moves its values into the parameters on load). Push/Move banks: **MAIN** (Length, Pattern, Clock Mult, Clock
+Switch, App Seq, Swing, Sync BPM, Sync Run), **STEPS** (Step 1–8), **SETUP** (MIDI Channel, Resend). Nothing is sent
+for the first second after loading, so opening a set doesn't push values.

@@ -210,6 +210,9 @@ function panel(opts) {
     return d;
 }
 const msgs = d => d.out.map(o => o.slice(1));
+// Stands in for the patcher: toggle messages the panel sent come back as parameter echoes.
+const echoToggles = d => msgs(d).filter(x => ["link", "follow", "seq", "swing"].indexOf(x[0]) >= 0)
+    .forEach(x => d.ctx.param(x[0], x[1]));
 const has = (d, msg) => msgs(d).some(x => same(x, msg));
 
 let d = panel();
@@ -303,7 +306,7 @@ check(has(d, ["length", 6]), "wheel on LENGTH steps the parameter down");
 d.ctx.onclick(670, 26, 1, 0, 0, 0, 0, 0);
 check(has(d, ["source", 1]), "clicking EXTERNAL sets the CLOCK SWITCH parameter");
 const stored = d.ctx.getvalueof();
-const d2 = panel();
+let d2 = panel();
 d2.ctx.setvalueof.apply(null, stored.map((v, i) => i === 1 ? 1 : v));
 check(d2.ctx.program.seq === 1, "the stored program is restored from Live");
 
@@ -346,12 +349,13 @@ check(!tempoHit(), "with the unit on EXTERNAL/INTERNAL clock the readout is not 
 d = panel();
 const at = id => { const h = d.ctx.hits.find(x => x.id === id);
     return [(h.x + 3) * d.ctx.view.scale + d.ctx.view.ox, (h.y + 3) * d.ctx.view.scale + d.ctx.view.oy]; };
-const press = id => d.ctx.onclick(...at(id), 1, 0, 0, 0, 0, 0);
+const press = id => { d.out.length = 0; d.ctx.onclick(...at(id), 1, 0, 0, 0, 0, 0); echoToggles(d); };
 press("link");
 d.paint();
 d.ctx.onwheel(...at("tempo"), 0, 1, 0, 0, 0, 0, 0);
 check(d.ctx.program.link === 0 && d.live.tempo === 120, "SYNC BPM off: the readout no longer changes Live");
 press("follow");
+check(has(d, ["follow", 0]), "SYNC RUN key sets its Live parameter (automatable)");
 d.paint();
 d.live.calls.length = 0;
 d.ctx.onclick(38, 60, 1, 0, 0, 0, 0, 0);
@@ -372,6 +376,32 @@ d.ctx.state.source = 2;
 d.out.length = 0;
 press("realign");
 check(has(d, ["resend"]) && !msgs(d).some(x => x[0] === "raw"), "off MIDI Clock: CCs only, no Start/Stop");
+
+// SYNC BPM / SYNC RUN / APP SEQ / SWING are Live parameters; older sets' blob values move into them.
+d = panel();
+d.ctx.param("seq", 1);
+d.ctx.param("swing", 1);
+check(d.ctx.program.seq === 1 && d.ctx.program.swing === 1 && msgs(d).some(x => x[0] === "engine" && x[1] === "prog"),
+    "APP SEQ / SWING automation reaches the program and the APP sequencer");
+const v3 = d.ctx.getvalueof();
+check(v3[0] === 3, "program blob is version 3");
+d2 = panel();
+d2.ctx.param("seq", 0);
+d2.ctx.setvalueof.apply(null, v3);
+check(d2.ctx.program.seq === 0, "a version-3 blob doesn't override the recalled APP SEQ parameter");
+const legacy = (() => { const x = m.defaultProgram(); x.seq = 1; x.link = 0; return m.serializeProgram(x); })();
+legacy[0] = 2;
+d2 = load(path.join(ROOT, "device", "dthing_panel.js"));
+d2.ctx.param("seq", 0);        // Live recalls the new parameters at their defaults for a set saved before them
+d2.ctx.param("link", 1);
+d2.ctx.setvalueof.apply(null, legacy);
+d2.ctx.bang();
+check(has(d2, ["seq", 1]) && has(d2, ["link", 0]), "a version-2 set pushes its APP SEQ / SYNC BPM into the parameters");
+echoToggles(d2);
+check(d2.ctx.program.seq === 1 && d2.ctx.program.link === 0, "and ends up as it was saved");
+d2.out.length = 0;
+d2.ctx.bang();
+check(!has(d2, ["seq", 1]), "the migration runs once");
 
 // ------------------------------------------------------------------ panel: connection overlay
 function scan(dev, names) {

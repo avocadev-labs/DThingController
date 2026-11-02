@@ -46,6 +46,18 @@ CC_ROWS = [  # (cc, panel message, parameter varname, longname, tab items, initi
 ]
 CLOCK_SOURCES = ["MIDI", "EXTERNAL", "INTERNAL"]  # the D-Thing's Clock switch positions
 STEP_PITCHES = [60, 62, 64, 65, 67, 69, 70, 71]  # docs: any C = step 1, D = 2, E, F, G, A, B♭, B = 8
+TOGGLES = [  # (varname, longname, initial, program field): blob-only before program version 3, now Live parameters
+    ("SyncBPM", "D-Thing Sync BPM", 1, "link"),
+    ("SyncRun", "D-Thing Sync Run", 1, "follow"),
+    ("AppSeq", "D-Thing App Seq", 0, "seq"),
+    ("Swing", "D-Thing Swing", 0, "swing"),
+]
+BANKS = [  # Push / Move banks of 8, in panel order (MPG); "-" = empty slot
+    ("MAIN", ["D-Thing Length", "D-Thing Pattern", "D-Thing Clock Mult", "D-Thing Clock Switch", "D-Thing App Seq",
+              "D-Thing Swing", "D-Thing Sync BPM", "D-Thing Sync Run"]),
+    ("STEPS", [f"D-Thing Step {i}" for i in range(1, 9)]),
+    ("SETUP", ["D-Thing MIDI Channel", "D-Thing Resend CCs"] + ["-"] * 6),
+]
 APP_GRID = "40 ticks"  # 1/12 beat: every clock factor's step is a whole number of these
 PORT_POLL_MS = 2000  # how often the MIDI output list is re-read for the connection check
 
@@ -106,6 +118,12 @@ def tab(items, x, y, name, long, initial):
                saved_attribute_attributes=param(name, long, 2, items, [initial]))
 
 
+def toggle(x, y, name, long, initial):
+    """live.toggle: an Automated + Stored on/off parameter (automation, Push, Macros) with no presentation."""
+    return box("live.toggle", x, y, 15, 15, numinlets=1, numoutlets=1, outlettype=[""], parameter_enable=1,
+               varname=name, saved_attribute_attributes=param(name, long, 2, ["off", "on"], [initial]))
+
+
 def numbox(x, y, name, long, lo, hi, initial):
     return box("live.numbox", x, y, 40, 18, numinlets=1, numoutlets=2, outlettype=["", "float"], parameter_enable=1,
                varname=name, saved_attribute_attributes=param(name, long, 1, None, [initial],
@@ -131,7 +149,9 @@ def to_panel(src, words, x, y, outlet=0):
 panel = box("jsui", 20, 700, W, H, pres=[0, 0, W, H], filename=PANEL_JS, numinlets=1, numoutlets=1, outlettype=[""],
             parameter_enable=1, varname="Program", border=0,
             saved_attribute_attributes=param("Program", "D-Thing Program", 3, extra={"parameter_invisible": 1}))
-panel_route = newobj("route length pattern clock source channel cc note engine resend raw", 20, 900, 1, 11, w=440)
+PANEL_ROUTE = ["length", "pattern", "clock", "source", "channel", "cc", "note", "engine", "resend", "raw"]
+PANEL_ROUTE += [field for _, _, _, field in TOGGLES]
+panel_route = newobj("route " + " ".join(PANEL_ROUTE), 20, 900, 1, len(PANEL_ROUTE) + 1, w=600)
 line(panel, panel_route)
 
 # ================================================================== engine
@@ -230,6 +250,13 @@ back_to_midi = newobj("sel 0", 1760, 50, 2, 2, ["bang", ""])
 line(mode_split, back_to_midi, 0)
 line(back_to_midi, resend_all)
 
+# SYNC BPM / SYNC RUN / APP SEQ / SWING: Live parameters the panel sets ("<field> 0|1") and draws from their echo.
+for row, (var, long, initial, field) in enumerate(TOGGLES):
+    x = 1700 + 90 * row
+    ui = toggle(x, 90, var, long, initial)
+    line(panel_route, ui, PANEL_ROUTE.index(field))
+    to_panel(ui, f"param {field}", x, 120)
+
 # Step notes: panel "note <pitch>", the STEP 1-8 parameters, and the APP sequencer all meet at makenote.
 note_holder, note_pack = message_builder(144, 0, 820, 120, load_gate)
 makenote = newobj("makenote 100 120", 820, 90, 3, 2, w=110)
@@ -271,6 +298,20 @@ ports_done = message("ports done", 140, 240)
 line(port_order, ports_done, 0)
 line(ports_done, panel)
 
+# ================================================================== Push banks
+
+
+def parameter_banks():
+    """The patcher's parameter table with Push/Move banks of 8 (names = parameter longnames, "-" = empty)."""
+    table = {bid: [b["box"]["saved_attribute_attributes"]["valueof"]["parameter_longname"],
+                   b["box"]["saved_attribute_attributes"]["valueof"]["parameter_shortname"], 0]
+             for bid, b in ((b["box"]["id"], b) for b in boxes) if b["box"].get("parameter_enable")}
+    table["parameterbanks"] = {str(i): {"index": i, "name": name, "parameters": names}
+                               for i, (name, names) in enumerate(BANKS)}
+    table["inherited_shortname"] = 1
+    return table
+
+
 # ================================================================== write
 DESC = ("D-Thing — Serendipity Synths D-Thing (DFAM Thing) hardware panel. RUN drives Live's transport (Live's MIDI Sync "
         "sends Start/Continue/Stop and clock to the unit); LENGTH, PATTERN and CLOCK knobs send CC16/17/18 "
@@ -287,7 +328,7 @@ patcher = {"patcher": {
     "toolbars_unpinned_last_save": 0, "tallnewobj": 0, "boxanimatetime": 200, "enablehscroll": 1, "enablevscroll": 1,
     "devicewidth": float(W), "description": DESC, "digest": "Serendipity Synths D-Thing controller",
     "tags": "Serendipity D-Thing DFAM sequencer MIDI", "style": "", "subpatcher_template": "",
-    "boxes": boxes, "lines": lines, "dependency_cache": [], "autosave": 0}}
+    "boxes": boxes, "lines": lines, "parameters": parameter_banks(), "dependency_cache": [], "autosave": 0}}
 
 
 def write_script(name, parts):

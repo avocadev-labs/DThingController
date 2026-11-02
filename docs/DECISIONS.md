@@ -39,3 +39,10 @@
   in the scheduler thread.
 - **Program stored as a Blob parameter on the jsui.** Editor values, Save/Restore snapshots, unit PPQN and UNIT/APP mode
   live with the Live set, not in a file or browser-style storage.
+- **Performance toggles are Live parameters (program v3).** SYNC BPM, SYNC RUN, APP SEQ and SWING were blob-only, so
+  they couldn't be automated, Push-mapped or Macro-mapped. They are now Automated live.toggles; the panel sends
+  "<field> 0|1" and draws their echo, like the CC knobs. The blob keeps a copy for the APP sequencer. On load a
+  recalled parameter wins over the blob; a v1/v2 blob (set saved before the parameters existed) is pushed into the
+  parameters once, at live.thisdevice, after Live's recall.
+- **Push banks are written into the patcher's parameter table** (`parameters.parameterbanks`, names = longnames), not
+  built at run time with [live.banks]: static, diffable, tested. Not yet checked on a Push (**[U]** key format).

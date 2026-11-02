@@ -47,7 +47,23 @@ params = {b["varname"]: b["saved_attribute_attributes"]["valueof"] for b in BOXE
 longnames = [v["parameter_longname"] for v in params.values()]
 check(len(longnames) == len(set(longnames)), f"{len(longnames)} parameter longnames are unique")
 expected = {"Length", "Pattern", "Clock", "ClockSource", "Channel", "Resend", "Program"} | {f"Step{i}" for i in range(1, 9)}
-check(set(params) == expected, f"every earlier parameter is kept, plus Program: {sorted(params)}")
+expected |= {"SyncBPM", "SyncRun", "AppSeq", "Swing"}
+check(set(params) == expected, f"every earlier parameter is kept, plus Program and the four toggles: {sorted(params)}")
+for name, initial in (("SyncBPM", 1), ("SyncRun", 1), ("AppSeq", 0), ("Swing", 0)):
+    v = params[name]
+    check(v["parameter_invisible"] == 0 and v["parameter_enum"] == ["off", "on"] and v["parameter_initial"] == [initial],
+          f"{name} is an Automated on/off parameter, default {initial}")
+table = PATCHER["parameters"]
+banks = table["parameterbanks"]
+by_long = {v["parameter_longname"] for v in params.values()}
+check([banks[k]["name"] for k in sorted(banks)] == ["MAIN", "STEPS", "SETUP"], "Push banks: MAIN, STEPS, SETUP")
+check(all(len(b["parameters"]) == 8 and all(n == "-" or n in by_long for n in b["parameters"]) for b in banks.values()),
+      "each bank has 8 slots naming real parameters")
+automated = {v["parameter_longname"] for v in params.values() if v["parameter_invisible"] == 0}
+banked = {n for b in banks.values() for n in b["parameters"] if n != "-"}
+check(banked == automated, f"every Automated parameter is in a bank: {sorted(automated - banked)}")
+check(all(table[bid][0] == BOXES[bid]["saved_attribute_attributes"]["valueof"]["parameter_longname"]
+          for bid in BOXES if BOXES[bid].get("parameter_enable")), "parameter table lists every parameter box")
 check(params["Program"]["parameter_type"] == 3 and params["Program"]["parameter_invisible"] == 1,
       "Program = stored-only Blob parameter on the panel")
 check(params["Clock"]["parameter_enum"] == ["÷4", "÷3", "÷2", "×1", "×2", "×3", "×4"]
@@ -87,7 +103,7 @@ class Sim:
         st = self.state.setdefault(oid, {})
         if cls == "jsui":
             self.panel.append(v)
-        elif cls in ("live.tab", "live.numbox"):
+        elif cls in ("live.tab", "live.numbox", "live.toggle"):
             if v != "bang":
                 st["v"] = v
             initial = b["saved_attribute_attributes"]["valueof"].get("parameter_initial", [0])[0]
@@ -236,7 +252,7 @@ check(sim.sent == [0x90, 64, 100, 0x90, 64, 0], "APP sequencer [pitch delay] -> 
 metro = by_prefix("metro")
 check(BOXES[metro]["text"] == "metro 40 ticks @quantize 40 ticks", "APP metro: 1/12 beat, tempo-relative")
 route = by_prefix("route length pattern")
-check(BOXES[route]["text"].split()[-1] == "raw"
+check(BOXES[route]["text"].split()[10] == "raw"
       and any(l["source"] == [route, 9] and l["destination"] == [by_text("gate 1")[0], 1] for l in LINES),
       "panel 'raw' bytes (RESYNC Start/Stop) go through the load gate")
 check(any(l["source"][0] == metro and l["destination"][0] == by_prefix("js dthing_engine") for l in LINES),
@@ -252,6 +268,13 @@ check(["notein", 62, 90] in sim.panel, "clip notes are copied to the panel")
 for byte in (0xB0, 17, 32):
     sim.recv(by_text("midiin")[0], 0, byte)
 check(["ccin", 17, 32] in sim.panel, "clip CCs are copied to the panel")
+
+for name, field in (("SyncBPM", "link"), ("SyncRun", "follow"), ("AppSeq", "seq"), ("Swing", "swing")):
+    sim = panel_says(ready(), field, 0 if field in ("link", "follow") else 1)
+    want = 0 if field in ("link", "follow") else 1
+    check(sim.panel == [["param", field, want]] and sim.state[by_varname(name)]["v"] == want and sim.sent == [],
+          f"panel '{field}' sets {name}, which echoes 'param {field}' and sends nothing")
+    check(param(ready(), name, 1).panel == [["param", field, 1]], f"automation of {name} reaches the panel")
 
 # ------------------------------------------------------------------ connection poll
 poll = by_prefix("metro 2000")

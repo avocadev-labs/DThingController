@@ -26,7 +26,10 @@ var REPEAT_MAX = 8;
 var CUSTOM_MAX = 16;
 var GRID_PER_BEAT = 12;                                       // APP sequencer metro grid (40 ticks)
 var PENDING_TIMEOUT_MS = 800;                                 // a RUN command Live hasn't confirmed by then failed
-var PROGRAM_VERSION = 2;           // 2 added link + follow (SYNC BPM / SYNC RUN); version 1 still loads
+var PROGRAM_VERSION = 3;           // 3: seq/swing/link/follow belong to Live parameters; 2 added link + follow; 1 loads
+// Program fields that are Live parameters from version 3 on (automatable, mappable). The blob keeps a copy for the
+// APP sequencer; on load the parameter wins, and an older set's blob values are pushed into the new parameters.
+var PARAM_FIELDS = ["seq", "swing", "link", "follow"];
 var LCD_COLS = 20;
 
 function range(n) {
@@ -99,6 +102,23 @@ function isPermutation(list) {
 }
 
 /**
+ * True for a usable program stored before version 3, whose seq/swing/link/follow have no Live parameters yet.
+ * @param list  numbers from a stored Blob
+ */
+function isLegacyProgram(list) {
+    var v = [].concat(list || []);
+    var version = toInt(v[0], 0);
+    return (version === 1 || version === 2) && v.length === programHeadLength(version) + PROGRAM_BODY;
+}
+
+// Blob layout: a head (version + flags) and a body of step lists (see serializeProgram).
+var PROGRAM_BODY = 8 + 8 + 1 + CUSTOM_MAX + 8 + 8 + 8 + 1 + CUSTOM_MAX;
+
+function programHeadLength(version) {
+    return version === PROGRAM_VERSION || version === 2 ? 6 : version === 1 ? 4 : -1;
+}
+
+/**
  * Reads a stored program back, clamping every field; anything malformed yields the default program.
  * @param list  numbers from serializeProgram (possibly from an older or damaged set)
  * @return a program
@@ -106,9 +126,8 @@ function isPermutation(list) {
 function parseProgram(list) {
     var p = defaultProgram();
     var v = [].concat(list || []).map(function (x) { return toInt(x, 0); });
-    var body = 8 + 8 + 1 + CUSTOM_MAX + 8 + 8 + 8 + 1 + CUSTOM_MAX;
-    var head = v[0] === PROGRAM_VERSION ? 6 : v[0] === 1 ? 4 : -1;
-    if (head < 0 || v.length !== head + body) return p;
+    var head = programHeadLength(v[0]);
+    if (head < 0 || v.length !== head + PROGRAM_BODY) return p;
     var i = 1;
     function take(n) {
         var out = v.slice(i, i + n);
@@ -535,7 +554,8 @@ if (typeof module !== "undefined") {
     module.exports = {
         STEP_PITCHES: STEP_PITCHES, PATTERN_NAMES: PATTERN_NAMES, PATTERN_SHORT: PATTERN_SHORT, CLOCK_LABELS: CLOCK_LABELS, SOURCES: SOURCES,
         CLOCK_FACTORS: CLOCK_FACTORS, CLOCK_NORMAL: CLOCK_NORMAL, MICRO_MAX: MICRO_MAX, CUSTOM_MAX: CUSTOM_MAX, defaultProgram: defaultProgram,
-        serializeProgram: serializeProgram, parseProgram: parseProgram, setMicro: setMicro, setRepeat: setRepeat,
+        serializeProgram: serializeProgram, parseProgram: parseProgram, isLegacyProgram: isLegacyProgram,
+        PARAM_FIELDS: PARAM_FIELDS, setMicro: setMicro, setRepeat: setRepeat,
         customAppend: customAppend, customBackspace: customBackspace, editAction: editAction,
         shufflePermutation: shufflePermutation, ccValue: ccValue, optionForCc: optionForCc, patternOrder: patternOrder,
         createCursor: createCursor, advanceCursor: advanceCursor, offsetBeats: offsetBeats, slotGrid: slotGrid,
