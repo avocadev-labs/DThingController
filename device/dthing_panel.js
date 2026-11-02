@@ -535,6 +535,11 @@ var FRAME_MS = 33;
 var PRESS_MS = 140;
 var FLASH_MS = 220;
 var MESSAGE_MS = 1600;
+var FONT_BUMP = 2;      // every label two points above its design size, for legibility at Live's device height
+var TRANSPORT_W = 80;   // transport text column, up to the LCD
+var STATUS_LABEL_W = 25; // MIDI TO / CHANNEL / CLOCK labels, up to their values
+var STATUS_VALUE_W = 118;
+var HINT_END = 584;     // the editor hint stops before the clock-switch column
 var KNOB_DRAG_PX = 14;  // vertical pixels per option when dragging a knob
 
 // Taken from the hardware: black anodised case, bright blue backlit 16x2 LCD, red square RUN and round red step
@@ -812,11 +817,16 @@ function circle(cx, cy, r) {
     mgraphics.ellipse(cx - r, cy - r, r * 2, r * 2);
 }
 
-function text(str, x, y, size, color, align, font) {
+/** Draws one label; a label wider than maxW (optional) is set smaller so it never runs into its neighbour. */
+function text(str, x, y, size, color, align, font, maxW) {
     var g = mgraphics;
     g.select_font_face(font || "Arial Bold");
-    g.set_font_size(size);
+    g.set_font_size(size + FONT_BUMP);
     var w = g.text_measure(str)[0];
+    if (maxW && w > maxW) {
+        g.set_font_size((size + FONT_BUMP) * maxW / w);
+        w = g.text_measure(str)[0];
+    }
     setc(color);
     g.move_to(align === "center" ? x - w / 2 : align === "right" ? x - w : x, y);
     g.show_text(str);
@@ -865,7 +875,7 @@ function key(x, y, w, h, label, opts) {
     roundRect(x, y, w, h, 3);
     g.stroke();
     if (label) text(label, x + w / 2, y + h / 2 + 2.6, opts.size || 6.5, lit > 0.5 ? [0.08, 0.06, 0.05, 1] : C.engrave,
-        "center");
+        "center", null, w - 4);
 }
 
 function pressed(id, now_) {
@@ -936,24 +946,25 @@ function drawRun(t) {
     text(lamp.lamp === "pending" ? (transport.pending.cmd === "stop" ? "STOPPING" : "STARTING") : word, 66, 52, 9,
         lamp.lamp === "pending" ? C.amber : colour, "left");
     text(lamp.source === "commanded" ? "SENT TO LIVE \xb7 WAITING" : lamp.source === "observed"
-        ? "LIVE TRANSPORT \xb7 OBSERVED" : "NO TRANSPORT YET", 66, 61, 4.8, C.dim, "left");
+        ? "LIVE TRANSPORT \xb7 OBSERVED" : "NO TRANSPORT YET", 66, 61, 4.8, C.dim, "left", null, TRANSPORT_W);
     var unitLine = state.source === 0 ? (transport.playing ? (transport.lastEvent === "continue"
         ? "UNIT: CONTINUE (ASSUMED)" : "UNIT: RUNNING (ASSUMED)") : "UNIT: STOPPED (ASSUMED)")
         : "UNIT RUN = ITS OWN BUTTON";
-    text(unitLine, 66, 70, 4.8, state.source === 0 ? C.warm : C.dim, "left");
-    if (transport.warning) text(transport.warning, 66, 79, 4.8, C.amber, "left");
+    text(unitLine, 66, 70, 4.8, state.source === 0 ? C.warm : C.dim, "left", null, TRANSPORT_W);
+    if (transport.warning) text(transport.warning, 66, 79, 4.8, C.amber, "left", null, TRANSPORT_W);
 }
 
 function drawStatus(t) {
     var y = 108;
-    text("MIDI TO", 14, y, 5, C.dim, "left");
+    text("MIDI TO", 14, y, 5, C.dim, "left", null, STATUS_LABEL_W);
     var to = state.midiTo.text.replace(/^MIDI To:\s*/, "");
-    text(to.length > 34 ? to.slice(0, 33) + "\u2026" : to, 44, y, 5.4, state.midiTo.ok ? C.green : C.amber, "left");
-    text("CHANNEL", 14, y + 10, 5, C.dim, "left");
+    text(to.length > 34 ? to.slice(0, 33) + "\u2026" : to, 44, y, 5.4, state.midiTo.ok ? C.green : C.amber, "left", null,
+        STATUS_VALUE_W);
+    text("CHANNEL", 14, y + 10, 5, C.dim, "left", null, STATUS_LABEL_W);
     text(state.channel + (state.channel > 7 ? "  (unit: OMNI only)" : "  (unit 1-7/OMNI)"), 44, y + 10, 5.4,
-        state.channel > 7 ? C.amber : C.white, "left");
-    text("CLOCK", 14, y + 20, 5, C.dim, "left");
-    text("Live MIDI Sync (Prefs, not readable)", 44, y + 20, 5, C.engrave, "left");
+        state.channel > 7 ? C.amber : C.white, "left", null, STATUS_VALUE_W);
+    text("CLOCK", 14, y + 20, 5, C.dim, "left", null, STATUS_LABEL_W);
+    text("Live MIDI Sync (Prefs, not readable)", 44, y + 20, 5, C.engrave, "left", null, STATUS_VALUE_W);
     var beat = transport.songTime - Math.floor(transport.songTime);
     var lights = [
         ["IN", C.green, Math.max(0, 1 - (t - state.inAt) / FLASH_MS)],
@@ -1059,7 +1070,7 @@ function drawEditorBar(t, x, y) {
     key(kx, y, 34, 13, "RETURN", {size: 5.4, pressed: pressed("return", t)});
     hit("page", kx, y, 34, 13, 0);
     text(state.page === "setup" ? "PPQN + CHANNEL: copy the unit's own settings" : "edits the APP sequencer \u2014 "
-        + "the unit's menu can't be reached over MIDI", kx + 40, y + 9, 4.6, C.dim, "left");
+        + "the unit's menu can't be reached over MIDI", kx + 40, y + 9, 4.6, C.dim, "left", null, HINT_END - kx - 40);
 }
 
 function stepInPattern(s) {
