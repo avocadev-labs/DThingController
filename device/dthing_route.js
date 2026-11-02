@@ -5,8 +5,9 @@ autowatch = 0;
 inlets = 1;
 outlets = 1;
 
-var OK_COLOR = [0.45, 0.85, 0.45, 1.0];
-var WARN_COLOR = [0.98, 0.66, 0.18, 1.0];
+// Shown on the device's blue LCD: plain LCD white when routed, yellow when not.
+var OK_COLOR = [0.88, 0.92, 1.0, 1.0];
+var WARN_COLOR = [1.0, 0.86, 0.25, 1.0];
 var trackApi = null;
 
 /**

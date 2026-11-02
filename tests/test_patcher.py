@@ -69,7 +69,7 @@ class Sim:
         st = self.state.setdefault(oid, {})
         if isinstance(v, str) and v.startswith("active "):
             st["active"] = int(v.split()[1])
-        elif cls in ("live.tab", "live.numbox"):
+        elif cls in ("live.tab", "live.dial", "live.numbox"):
             if v != "bang":
                 st["v"] = v
             initial = b["saved_attribute_attributes"]["valueof"].get("parameter_initial", [0])[0]
@@ -152,8 +152,7 @@ check(run([("Step3", 0)]) == [], "releasing a step button sends nothing")
 
 
 def hint_text(sim):
-    return " ".join(sim.state.get(b, {}).get("text", "") for b, x in BOXES.items()
-                    if x["maxclass"] == "comment" and x.get("presentation_rect", [0, 0])[1] == 123)
+    return " ".join(sim.state.get(by_varname(name), {}).get("text", "") for name in ("LcdHint", "SideHint"))
 
 
 check(run([("ClockSource", 1), ("Length", 3), ("Clock", 2), ("Resend", 1)]) == [],

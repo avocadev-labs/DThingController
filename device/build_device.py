@@ -2,9 +2,9 @@
 """build_device.py — generates 'D-Thing.maxpat' and 'D-Thing.amxd' (Max MIDI Effect). Edit this, never the patcher.
 
 Signal paths (docs/DECISIONS.md):
-  CC16/17/18  live.tab index -> x16 (the D-Thing reads the high bits: 0,16,…,112) -> [status CC value] -> CC gate
+  CC16/17/18  live.dial index -> x16 (the D-Thing reads the high bits: 0,16,…,112) -> [status CC value] -> CC gate
               -> load gate -> iter -> midiout -> the track's MIDI To (DOREMiDi)
-  SWITCH      mirrors the D-Thing's hardware Clock switch (no MIDI message sets it). The unit only reads CCs in MIDI
+  Clock       mirrors the D-Thing's hardware Clock switch (no MIDI message sets it). The unit only reads CCs in MIDI
               Clock, so EXTERNAL/INTERNAL shut the CC gate, grey the CC rows, and leave the step notes as the one path;
               returning to MIDI resends all three CCs.
   step notes  live.text -> pitch (C D E F G A Bb B = steps 1-8) -> makenote -> [status pitch vel] -> load gate -> midiout
@@ -19,30 +19,40 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = "D-Thing"
-W, H = 540, 169
+W, H = 560, 169
 PY = 400  # patching y offset for UI boxes, so logic stays below the presentation area
 LOAD_GATE_MS = 1000  # Live recalls parameters while loading; nothing reaches the hardware until this has passed
 
-BG = [0.07, 0.07, 0.075, 1.0]
+# Colours taken from the hardware: black anodised case, blue 16x2 LCD, red step buttons, black knobs with red pointers.
+BG = [0.10, 0.105, 0.11, 1.0]
 EDGE = [0.24, 0.24, 0.25, 1.0]
-CAP = [0.15, 0.15, 0.16, 1.0]
+CAP = [0.05, 0.05, 0.055, 1.0]
+SCREW = [0.30, 0.30, 0.32, 1.0]
+RULE = [0.78, 0.78, 0.80, 1.0]
 WHITE = [0.95, 0.95, 0.95, 1.0]
-GREY = [0.55, 0.55, 0.57, 1.0]
-ACCENT = [0.98, 0.66, 0.18, 1.0]
+GREY = [0.62, 0.62, 0.64, 1.0]
+SILVER = [0.80, 0.80, 0.83, 1.0]
+BEZEL = [0.60, 0.62, 0.66, 1.0]
+LCD = [0.12, 0.22, 0.86, 1.0]
+LCD_TEXT = [0.88, 0.92, 1.0, 1.0]
+LCD_FONT = "Andale Mono"
+RED = [0.84, 0.25, 0.15, 1.0]
+RED_LIT = [1.0, 0.50, 0.36, 1.0]
 
-CC_ROWS = [  # (cc, label, parameter longname, tab items, initial index)
-    (16, "LENGTH", "D-Thing Length", [str(i) for i in range(1, 9)], 7),
-    (17, "PATTERN", "D-Thing Pattern", [str(i) for i in range(1, 9)], 0),
-    (18, "CLOCK", "D-Thing Clock Mult", ["×1", "×2", "×3", "×4", "×1", "÷2", "÷3", "÷4"], 0),
+CC_ROWS = [  # (cc, varname, knob label, parameter longname, items, initial index)
+    (16, "Length", "Length", "D-Thing Length", [str(i) for i in range(1, 9)], 7),
+    (17, "Pattern", "Pattern", "D-Thing Pattern", [str(i) for i in range(1, 9)], 0),
+    (18, "Clock", "Speed", "D-Thing Clock Mult", ["×1", "×2", "×3", "×4", "×1", "÷2", "÷3", "÷4"], 0),
 ]
-CLOCK_SOURCES = ["MIDI", "EXTERNAL", "INTERNAL"]  # the D-Thing's Clock switch positions
-MODE_HINTS = [  # (line 1, line 2) per Clock switch position; no commas/semicolons, they split Max messages
-    ("MIDI Clock: CCs + steps. Clock and Start/Stop = Live Prefs › MIDI Output DOREMiDi › Sync ON.",
-     "Live's transport runs the D-Thing. CLOCK ×/÷ multiplies Live's tempo."),
-    ("External: the analog Trigger In sets the pace. Only the steps (notes) are sent.",
-     "CCs + Start/Stop are ignored here - set length/pattern and Run on the unit. Running steps wait for a trigger."),
-    ("Internal: the Tempo knob (or tap tempo) sets the pace. Only the steps (notes) are sent.",
-     "CCs + Start/Stop are ignored here - set length/pattern and Run on the unit. Running steps wait for a beat."),
+CLOCK_SOURCES = ["MIDI", "External", "Internal"]  # the D-Thing's Clock switch positions, top to bottom
+MODE_HINTS = [  # (LCD line 2, side note) per Clock switch position; no commas/semicolons, they split Max messages
+    ("MIDI clock: knobs + steps sent",
+     "Live's transport runs the D-Thing. Clock + Start/Stop = Live Prefs › MIDI › DOREMiDi › Sync ON. "
+     "Speed ×/÷ multiplies Live's tempo."),
+    ("External clock: steps only",
+     "Trigger In sets the pace. Knobs + Start/Stop are ignored - set length/pattern and Run on the unit."),
+    ("Internal clock: steps only",
+     "The Tempo knob sets the pace. Knobs + Start/Stop are ignored - set length/pattern and Run on the unit."),
 ]
 STEP_PITCHES = [60, 62, 64, 65, 67, 69, 70, 71]  # docs: any C = step 1, D = 2, E, F, G, A, B♭, B = 8
 STEP_NAMES = ["C", "D", "E", "F", "G", "A", "B♭", "B"]
@@ -79,14 +89,16 @@ def message(text, x, y):
 
 
 # ------------------------------------------------------------------ presentation widgets
-def panel(x, y, w, h, color):
+def panel(x, y, w, h, color, rounded=4, border=1):
     return box("panel", x, y + PY, w, h, pres=[x, y, w, h], mode=0, bgcolor=color, bgfillcolor_type="color",
-               bgfillcolor_color=color, bordercolor=EDGE, border=1, rounded=4, numinlets=1, numoutlets=0)
+               bgfillcolor_color=color, bordercolor=EDGE, border=border, rounded=rounded, numinlets=1, numoutlets=0)
 
 
-def label(text, x, y, w, size=7.0, color=GREY, bold=0):
-    return box("comment", x, y + PY, w, size + 6, text, pres=[x, y, w, size + 6], fontsize=size, fontname="Arial",
-               fontface=bold, textcolor=color, numinlets=1, numoutlets=0)
+def label(text, x, y, w, size=7.0, color=GREY, face=0, h=None, font="Arial", justify=0, **attrs):
+    """face: 0 plain, 1 bold, 2 italic, 3 bold italic. justify: 0 left, 1 centre."""
+    h = h or size + 6
+    return box("comment", x, y + PY, w, h, text, pres=[x, y, w, h], fontsize=size, fontname=font, fontface=face,
+               textcolor=color, textjustification=justify, numinlets=1, numoutlets=0, **attrs)
 
 
 def param(short, long, ptype, enum=None, initial=None, extra=None):
@@ -101,28 +113,37 @@ def param(short, long, ptype, enum=None, initial=None, extra=None):
     return {"valueof": v}
 
 
-def button(text, x, y, w, h, name, long):
-    """Momentary live.text, visible to Live so it can be MIDI/Push mapped."""
-    return box("live.text", x, y + PY, w, h, pres=[x, y, w, h], mode=0, text=text, texton=text, fontsize=8.0,
-               fontname="Arial Bold", numinlets=1, numoutlets=2, outlettype=["", ""], parameter_enable=1, varname=name,
-               saved_attribute_attributes=param(name, long, 2, ["0", "1"]), bgcolor=CAP, bgoncolor=ACCENT,
-               activebgcolor=CAP, activebgoncolor=ACCENT, textcolor=WHITE, textoncolor=BG, bordercolor=EDGE,
+def button(x, y, size, name, long, color, lit):
+    """Round momentary live.text (the D-Thing's push buttons), visible to Live so it can be MIDI/Push mapped."""
+    return box("live.text", x, y + PY, size, size, pres=[x, y, size, size], mode=0, text="", texton="",
+               rounded=size / 2, numinlets=1, numoutlets=2, outlettype=["", ""], parameter_enable=1, varname=name,
+               saved_attribute_attributes=param(name, long, 2, ["0", "1"]), bgcolor=color, bgoncolor=lit,
+               activebgcolor=color, activebgoncolor=lit, bordercolor=EDGE, focusbordercolor=WHITE)
+
+
+def knob(items, x, y, w, h, name, long, initial):
+    """Black knob with a red pointer; the selected item shows underneath like the LCD readout."""
+    return box("live.dial", x, y + PY, w, h, pres=[x, y, w, h], fontsize=8.0, fontname="Arial Bold", numinlets=1,
+               numoutlets=2, outlettype=["", "float"], parameter_enable=1, varname=name, showname=0, shownumber=1,
+               saved_attribute_attributes=param(name, long, 2, items, [initial]), textcolor=WHITE, dialcolor=EDGE,
+               activedialcolor=RED, needlecolor=RED_LIT, activeneedlecolor=RED_LIT, panelcolor=CAP,
                focusbordercolor=WHITE)
 
 
-def tab(items, x, y, w, h, name, long, initial):
-    return box("live.tab", x, y + PY, w, h, pres=[x, y, w, h], fontsize=8.0, fontname="Arial Bold", numinlets=1,
-               numoutlets=3, outlettype=["", "", "float"], parameter_enable=1, num_lines_patching=1,
-               num_lines_presentation=1, mode=0, spacing_x=1.0, spacing_y=1.0, varname=name,
-               saved_attribute_attributes=param(name, long, 2, items, [initial]), bgcolor=CAP, bgoncolor=ACCENT,
-               activebgcolor=CAP, activebgoncolor=ACCENT, textcolor=WHITE, textoncolor=BG, bordercolor=EDGE,
+def switch(items, x, y, w, h, name, long, initial):
+    """Vertical live.tab standing in for the three-position Clock toggle."""
+    return box("live.tab", x, y + PY, w, h, pres=[x, y, w, h], fontsize=7.5, fontname="Arial Bold", numinlets=1,
+               numoutlets=3, outlettype=["", "", "float"], parameter_enable=1, num_lines_patching=len(items),
+               num_lines_presentation=len(items), mode=0, spacing_x=1.0, spacing_y=1.0, varname=name,
+               saved_attribute_attributes=param(name, long, 2, items, [initial]), bgcolor=CAP, bgoncolor=SILVER,
+               activebgcolor=CAP, activebgoncolor=SILVER, textcolor=WHITE, textoncolor=CAP, bordercolor=EDGE,
                focusbordercolor=WHITE)
 
 
 def numbox(x, y, w, h, name, long, lo, hi, initial):
     return box("live.numbox", x, y + PY, w, h, pres=[x, y, w, h], fontsize=8.0, fontname="Arial Bold", numinlets=1,
                numoutlets=2, outlettype=["", "float"], parameter_enable=1, varname=name, textcolor=WHITE,
-               activeslidercolor=ACCENT, tricolor=GREY, bordercolor=EDGE, focusbordercolor=WHITE,
+               activeslidercolor=CAP, tricolor=GREY, bordercolor=EDGE, focusbordercolor=WHITE,
                saved_attribute_attributes=param(name, long, 1, None, [initial], {"parameter_mmin": lo,
                                                                                "parameter_mmax": hi}))
 
@@ -135,24 +156,44 @@ def pressed(ui, x, y):
 
 
 # ================================================================== presentation
-panel(0, 0, W, H, BG)
-label("D-THING", 8, 4, 80, 11.0, WHITE, 1)
-status = label("MIDI To: …", 92, 7, 250, 8.0, GREY)
-label("SWITCH", 350, 7, 34, 7.5, GREY, 1)
-mode = tab(CLOCK_SOURCES, 386, 4, 146, 16, "ClockSource", "D-Thing Clock Switch", 0)
-for row, (cc, text, long, items, initial) in enumerate(CC_ROWS):
-    y = 28 + 24 * row
-    label(f"{text}  CC{cc}", 8, y + 3, 80, 7.5, GREY, 1)
-    CC_ROWS[row] = (cc, tab(items, 92, y, 440, 18, text.capitalize(), long, initial))
-label("STEP  note", 8, 103, 80, 7.5, GREY, 1)
-steps = [button(f"{i + 1}  {n}", 92 + 55.5 * i, 100, 52, 18, f"Step{i + 1}", f"D-Thing Step {i + 1}")
-         for i, n in enumerate(STEP_NAMES)]
-label("CH", 8, 129, 20, 7.5, GREY, 1)
-chan = numbox(30, 126, 34, 18, "Channel", "D-Thing MIDI Channel", 1, 16, 1)
-resend = button("RESEND", 70, 126, 56, 18, "Resend", "D-Thing Resend CCs")
-hints = [label(text, 134, y, 400, 7.0, GREY) for text, y in zip(MODE_HINTS[0], (123, 134))]
-label("Set SWITCH to match the unit's Clock switch. Steps need the D-Thing's MIDI Mode and work with every switch "
-      "position. CC positions 0,16,…,112 (fw ≥ 1.3).", 8, 150, 526, 6.5, GREY)
+# Laid out like the unit: LCD top left, knobs + Clock switch below it, eight step buttons along the bottom,
+# connections column on the right (RESEND sits where the RESET button is).
+panel(0, 0, W, H, BG, rounded=6)
+for sx, sy in ((5, 5), (W - 12, 5), (5, H - 12), (W - 12, H - 12)):
+    panel(sx, sy, 7, 7, SCREW, rounded=3.5, border=0)
+panel(16, 7, 324, 44, BEZEL, rounded=2, border=0)
+panel(22, 11, 312, 36, LCD, rounded=1, border=0)
+status = label("MIDI To: …", 26, 13, 306, 9.0, LCD_TEXT, font=LCD_FONT)
+lcd_hint = label(MODE_HINTS[0][0], 26, 29, 306, 9.0, LCD_TEXT, font=LCD_FONT, varname="LcdHint")
+label("D-Thing", 294, 56, 108, 20.0, WHITE, 3, h=28)
+label("DFAM sequencer · MIDI", 298, 86, 104, 6.5, GREY)
+
+for i, (cc, name, text, long, items, initial) in enumerate(CC_ROWS):
+    x = 20 + 62 * i
+    CC_ROWS[i] = (cc, knob(items, x, 55, 48, 40, name, long, initial))
+    label(text, x - 6, 95, 60, 8.0, WHITE, justify=1)
+    label(f"CC{cc}", x - 6, 105, 60, 6.0, GREY, justify=1)
+mode = switch(CLOCK_SOURCES, 212, 56, 62, 38, "ClockSource", "D-Thing Clock Switch", 0)
+label("Clock", 212, 95, 62, 8.0, WHITE, justify=1)
+
+steps = []
+for i, n in enumerate(STEP_NAMES):
+    x = 24 + 46 * i
+    label(str(i + 1), x - 4, 117, 30, 9.0, WHITE, 1, justify=1)
+    steps.append(button(x, 130, 22, f"Step{i + 1}", f"D-Thing Step {i + 1}", RED, RED_LIT))
+    label(n, x - 4, 153, 30, 6.5, GREY, justify=1)
+
+panel(406, 6, 1, H - 12, RULE, rounded=0, border=0)
+label("RESEND", 494, 6, 50, 6.0, WHITE, justify=1)
+resend = button(511, 18, 16, "Resend", "D-Thing Resend CCs", CAP, SILVER)
+label("MIDI In", 414, 22, 60, 8.0, WHITE)
+label("CH", 414, 41, 20, 7.5, GREY, 1)
+chan = numbox(436, 39, 34, 16, "Channel", "D-Thing MIDI Channel", 1, 16, 1)
+panel(407, 62, W - 413, 1, RULE, rounded=0, border=0)
+side_hint = label(MODE_HINTS[0][1], 414, 66, 138, 6.5, GREY, h=56, varname="SideHint")
+label("Set Clock to match the unit's switch. Steps need the D-Thing's MIDI Mode. CC positions 0,16…112 "
+      "(fw ≥ 1.3).", 414, 124, 138, 6.0, GREY, h=40)
+hints = [lcd_hint, side_hint]
 
 # ================================================================== engine
 thisdev = newobj("live.thisdevice", 20, 20, 1, 3, ["bang", "int", "int"], w=100)
@@ -199,7 +240,7 @@ def message_builder(status_base, data1, x, y, dest):
     return holder, pack
 
 
-# The D-Thing ignores CCs outside MIDI Clock, so they only pass while SWITCH = MIDI.
+# The D-Thing ignores CCs outside MIDI Clock, so they only pass while the Clock switch = MIDI.
 cc_gate = newobj("gate 1 1", 400, 300, 2, 1)
 line(cc_gate, load_gate, 0, 1)
 
@@ -218,7 +259,7 @@ for row, (cc, ui) in enumerate(CC_ROWS):
     line(order, holder, 0, 0)
     line(resend_all, ui, 2 - row)
 
-# SWITCH: right outlet first, so the gate is open before the MIDI-only resend fires.
+# Clock switch: right outlet first, so the gate is open before the MIDI-only resend fires.
 mode_split = newobj("t i i", 1700, 20, 1, 2)
 line(mode, mode_split)
 is_midi = newobj("== 0", 1700, 50, 2, 1)
@@ -257,8 +298,8 @@ for i, (ui, pitch) in enumerate(zip(steps, STEP_PITCHES)):
 
 # ================================================================== write
 DESC = ("D-Thing — Serendipity Synths D-Thing (DFAM Thing) controller. Pattern length (CC16), pattern type (CC17) and "
-        "clock multiplier (CC18) as automatable 8-position selectors, plus steps 1-8 as notes (C D E F G A B♭ B). "
-        "SWITCH mirrors the unit's Clock switch: MIDI sends CCs + steps; EXTERNAL and INTERNAL send steps only. "
+        "clock multiplier (CC18, Speed) as automatable 8-position knobs, plus steps 1-8 as notes (C D E F G A B♭ B). "
+        "Clock mirrors the unit's Clock switch: MIDI sends CCs + steps; External and Internal send steps only. "
         "Sends through the track's MIDI To (DOREMiDi). Clock and Start/Stop/Continue come from Live's MIDI Sync. "
         "Shows the track's MIDI To; never changes routing. Nothing is sent while the device loads.")
 patcher = {"patcher": {
@@ -272,8 +313,10 @@ patcher = {"patcher": {
     "tags": "Serendipity D-Thing DFAM sequencer MIDI", "style": "", "subpatcher_template": "",
     "boxes": boxes, "lines": lines, "dependency_cache": [], "autosave": 0}}
 
-# Max draws the FIRST box on top: background panels must come last or they hide every control in Live.
-boxes.sort(key=lambda b: b["box"]["maxclass"] == "panel")
+# Max draws the FIRST box on top: panels come last, in reverse creation order, so the case sits under the LCD
+# and screws and none of them hide a control in Live.
+panels = [b for b in boxes if b["box"]["maxclass"] == "panel"]
+boxes[:] = [b for b in boxes if b["box"]["maxclass"] != "panel"] + panels[::-1]
 
 
 def write():
