@@ -1,13 +1,35 @@
 # Decisions
 
 - **Pure Max, no node.script / helper.** The SYNTRX II device's Node→patch outlets never arrived in Live (cause unknown);
-  this device needs nothing Node offers, so it avoids that path entirely.
+  this device needs nothing Node offers, so it avoids that path entirely. The panel and the APP sequencer use Max's
+  built-in [jsui]/[js].
 - **Clock from Live's MIDI Sync, not generated.** Live's Sync output already sends F8 and FA/FB/FC with the transport,
   which is exactly what the D-Thing documents; a MIDI effect's `midiout` is not a dependable path for realtime bytes.
+- **One transport state: Live's.** RUN calls `start_playing` / `continue_playing` / `stop_playing`; the lamp, LCD and
+  step lights all read the same LiveAPI-observed state. A press shows as *commanded* until Live confirms it (warning
+  after 800 ms). The unit has no MIDI out (firmware: UART TX disabled), so its state is only ever *assumed*, and its
+  own RUN button can't be detected. Nothing is generated twice, so there is no clock feedback loop.
 - **Routing is read, never written.** The user asked that MIDI routing not be modified; `dthing_route.js` only observes
-  the track's MIDI To and colours the status line.
-- **CC value = position × 16.** Docs: "uses the high byte of the control value, so the changes occur at 0, 16, 32, 48".
+  the track's MIDI To and reports it to the panel.
+- **CC value = option × 16, in firmware band order.** Docs: "uses the high byte … changes at 0, 16, 32, 48". The docs
+  don't say which band is which option; the fw 1.9 disassembly does (docs/CAPABILITIES.md). CC18 runs ÷4 … ×4, *not*
+  the button order the docs list, so the earlier CLOCK labels were wrong and were replaced. Band 7 of CC17/CC18 is
+  ignored by the unit, so those knobs have 7 positions. Being confirmed by the firmware, the mapping is fixed rather than
+  configurable.
 - **Load gate (1 s).** Live recalls parameters on load; without the gate a set would retune the D-Thing on open.
 - **SWITCH mirrors the hardware Clock switch.** No MIDI message reads or sets it, and the D-Thing ignores CCs and
-  Start/Stop outside MIDI Clock, so EXTERNAL/INTERNAL gate the CCs off (rather than sending into the void and letting
-  the device's state drift from the unit) and resend them on the way back to MIDI.
+  Start/Stop outside MIDI Clock, so EXTERNAL/INTERNAL gate the CCs off and resend them on the way back to MIDI.
+- **One jsui panel over hidden Live parameters.** The parameters stay the source of truth (automation, recall, Push);
+  the panel sets them and draws their echo, so every path (click, automation, recall) is the same. The cost: hidden
+  parameters can't be MIDI-mapped by clicking them in Live's map mode.
+- **Model / panel / engine split, concatenated at build.** `js/model.js` holds every rule as pure functions (node-tested);
+  `build_device.py` prepends it to `panel.js` and `engine.js`, since Max's classic JS has no module loader. Generated
+  scripts are escaped to plain ASCII so the engine's source encoding can't garble ×, ÷, ♭.
+- **Predicted, not invented.** In unit mode the lit step is a prediction from Live's clock (dimmer red, "PREDICTED");
+  Shuffle, Random and Custom aren't predicted at all because their order lives in the unit.
+- **APP sequencer instead of fake hardware editing.** Swing, microtiming, Multistep and Custom entry are hardware-menu
+  only. Rather than pretend to edit them, the device can play the unit note-by-note in MIDI Mode with those timings.
+  It schedules one step ahead through [pipe] on a 40-tick tempo-relative metro, so early offsets work and timing stays
+  in the scheduler thread.
+- **Program stored as a Blob parameter on the jsui.** Editor values, Save/Restore snapshots, unit PPQN and UNIT/APP mode
+  live with the Live set, not in a file or browser-style storage.

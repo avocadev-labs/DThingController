@@ -1,40 +1,43 @@
 # D-Thing Controller (Max for Live)
 
-MIDI effect for the Serendipity Synths **D-Thing** (DFAM Thing), which has a 5-pin DIN MIDI **input only**,
-here on the DOREMiDi cable.
+A MIDI effect that draws the Serendipity Synths **D-Thing** (DFAM Thing) as a lit hardware panel: RUN button,
+LCD, eight step keys, LENGTH / PATTERN / CLOCK knobs and the Clock switch. The unit has a 5-pin DIN MIDI **input only**
+(here on the DOREMiDi cable) and never answers, so the panel says what is observed, sent, predicted or assumed.
 
 | Command | What |
 |---|---|
-| `scripts/test.sh` | rebuild + structure, byte-path simulator and routing-status checks |
+| `scripts/test.sh` | rebuild + patcher simulator (bytes per path) + JS checks (model, APP sequencer, panel) |
 | `scripts/install.sh` | rebuild + copy to User Library › Presets › MIDI Effects › Max MIDI Effect › D-Thing |
+| `node tests/render_preview.js` | draws the panel in a few states to `build/preview-*.png` (no Max needed) |
 
-Edit `device/build_device.py`, never the generated `D-Thing.maxpat` / `.amxd`.
+Edit `device/build_device.py` and `device/js/*.js`. Never edit the generated `D-Thing.maxpat` / `.amxd` /
+`dthing_panel.js` / `dthing_engine.js`. What the unit can do over MIDI and what it can't:
+[docs/CAPABILITIES.md](docs/CAPABILITIES.md). Design notes: [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Setup in Live
 1. Put **D-Thing** on a MIDI track and set the track's **MIDI To = DOREMiDi**.
 2. Preferences › Link/Tempo/MIDI › Output **DOREMiDi**: **Sync ON** (clock + Start/Stop/Continue follow Live's transport).
-3. On the D-Thing: MIDI/programming switch = MIDI, channel = 1 (or omni, Control+8), sequencer option = MIDI Mode
-   for the step notes.
-4. Set the device's **SWITCH** to the position of the D-Thing's Clock switch (the switch itself can't be read or set over MIDI).
+3. On the unit: the small MIDI switch on, channel 1 (or omni), and the **MIDI Mode** menu item for the step notes.
+4. Set the panel's **CLOCK SWITCH** to where the unit's Clock switch is (MIDI isn't able to read or set it).
+5. **SETUP** page: enter the unit's MIDI PPQN (System Configuration, default 24) so the predicted steps keep time.
 
-## Clock switch modes
-| SWITCH | Who sets the pace | What the device sends |
-|---|---|---|
-| **MIDI** | Live's transport (MIDI Sync: F8 + Start/Stop/Continue) | LENGTH/PATTERN/CLOCK CCs + steps |
-| **EXTERNAL** | analog pulses at the D-Thing's Trigger In | steps only |
-| **INTERNAL** | the D-Thing's Tempo knob / tap tempo | steps only |
+## The panel
+- **RUN**: starts/stops **Live's** transport (Shift-click = Continue). Dark = stopped, red with glow = playing, dim
+  ember = paused mid-song (Continue resumes), blinking amber ring = sent to Live and not yet confirmed. Live's MIDI Sync
+  turns it into Start/Continue/Stop. The unit only follows in MIDI Clock; its own RUN button is never seen.
+- **LCD**: pattern and length (top right) like the unit, then clock source, Live BPM (`*` when a clock factor applies),
+  factor and run state. Sent CCs and incoming clip notes show briefly on row 2.
+- **Order strip**: one cycle of the step order, with the current position lit, and a label saying how sure the light
+  is (PREDICTED / SENT / UNIT CLOCK / READY).
+- **Step keys 1–8**: PLAY page = play that step (MIDI Mode note). LED + red cap = current step (bright = really sent,
+  dim = predicted), warm backlight = inside the length, ×n badge = Multistep repeats.
+- **Knobs** (drag or wheel): LENGTH CC16, PATTERN CC17, CLOCK CC18. Sent only with CLOCK SWITCH = MIDI ("CC OFF").
+- **UNIT SEQ / APP SEQ**: the unit runs its own pattern on Live's clock, or this device plays it step by step with
+  swing, microtiming, repeats and Custom orders (unit stopped; see CAPABILITIES §3).
+- **CUSTOM / TIMING / REPEAT** pages: editors for the APP sequencer, with the hardware's Set / Clear / Save / Restore /
+  Return actions. TIMING: wheel (Shift ×5) or drag sideways; double-click/RESET STEP = 0. Saved with the Live set.
+- **SETUP**: unit PPQN, channel, RESEND CCs (after power-cycling the unit).
+- Status: MIDI To (read-only), channel, IN / OUT / CLK lights. They show what left Live, never a reply.
 
-The docs: "MIDI CC message support is only available in MIDI clock mode", and Start/Stop/Continue only act in MIDI Clock.
-So in EXTERNAL/INTERNAL the CC rows and RESEND grey out and send nothing; set length/pattern and press Run on the unit.
-Step notes work in every mode: while the D-Thing runs, its clock source decides when the step fires; stopped, it fires
-at once. Switching back to MIDI resends all three CCs so the unit matches the device again.
-
-## Controls
-- **LENGTH / PATTERN / CLOCK**: CC16 / CC17 / CC18, 8 positions sent as 0,16,…,112 (the D-Thing reads the high bits;
-  firmware ≥ 1.3). Automatable. The meaning of each position isn't documented; labels follow the unit's button order.
-- **STEP 1–8**: notes C D E F G A B♭ B (docs: "any C = step 1 …", used in the D-Thing's MIDI mode).
-- **CH**: MIDI channel for CCs and notes. **RESEND**: sends all three CCs again (after power-cycling the D-Thing).
-- The status line shows the track's MIDI To (read-only; the device never changes routing).
-- Nothing is sent for the first second after loading, so opening a set doesn't push stored values.
-
-Design notes: [docs/DECISIONS.md](docs/DECISIONS.md). Official docs: https://thewessens.net/Serendipity/DFAMThing.html
+All earlier parameters remain as Live parameters (automation, Push): Length, Pattern, Clock Mult, Clock Switch, MIDI
+Channel, Resend, Step 1–8. Nothing is sent for the first second after loading, so opening a set doesn't push values.

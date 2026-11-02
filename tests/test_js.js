@@ -1,0 +1,306 @@
+// test_js.js — the device's JavaScript in node: model rules, the APP sequencer's scheduling, and the panel's behaviour
+// (run against tests/max_stubs.js). Prints PASS/FAIL lines like test_patcher.py. Usage: node tests/test_js.js
+"use strict";
+const path = require("path");
+const {load} = require("./max_stubs");
+
+const ROOT = path.dirname(__dirname);
+const m = require(path.join(ROOT, "device", "js", "model.js"));
+const failures = [];
+
+function check(cond, what) {
+    console.log((cond ? "PASS " : "FAIL ") + what);
+    if (!cond) failures.push(what);
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const near = (a, b) => Math.abs(a - b) < 1e-6;
+
+// ------------------------------------------------------------------ model: CC mapping (firmware 1.9)
+check(same([0, 1, 7].map(m.ccValue), [0, 16, 112]), "option n -> CC value n*16");
+check(m.optionForCc(0, 112) === 7 && m.optionForCc(0, 15) === 0, "CC16: band = value >> 4 -> length option");
+check(m.optionForCc(1, 112) === -1 && m.optionForCc(2, 127) === -1, "CC17/CC18 band 7 is ignored by the unit");
+check(m.optionForCc(2, 48) === 3 && m.CLOCK_LABELS[3] === "×1", "CC18 value 48 = ×1 (band 3)");
+check(same(m.CLOCK_FACTORS, [[1, 4], [1, 3], [1, 2], [1, 1], [2, 1], [3, 1], [4, 1]]), "CC18 bands slow -> fast");
+check(m.unitStepsPerBeat(3, 24) === 1 && m.unitStepsPerBeat(4, 24) === 2 && m.unitStepsPerBeat(0, 24) === 0.25,
+    "unit steps/beat follow the clock factor");
+check(m.unitStepsPerBeat(3, 6) === 4 && m.unitStepsPerBeat(3, 12) === 2, "unit PPQN 6/12 on Live's 24-PPQN clock: 4x/2x");
+
+// ------------------------------------------------------------------ model: step orders
+const p = m.defaultProgram();
+check(same(m.patternOrder(0, 5, p), [0, 1, 2, 3, 4]), "Normal, length 5");
+check(same(m.patternOrder(1, 4, p), [3, 2, 1, 0]), "Reverse, length 4");
+check(same(m.patternOrder(2, 8, p), [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1]), "Bounce 8 turns without repeating ends");
+check(same(m.patternOrder(2, 1, p), [0]) && same(m.patternOrder(2, 2, p), [0, 1]), "Bounce, lengths 1 and 2");
+check(same(m.patternOrder(3, 5, p), [0, 2, 4, 1, 3]), "Odds & Evens, length 5 = 1 3 5 2 4");
+p.shuffle = [5, 2, 7, 0, 1, 3, 6, 4];
+check(same(m.patternOrder(4, 4, p), [2, 0, 1, 3]), "Shuffle keeps its permutation, limited to the length");
+check(m.patternOrder(5, 8, p) === null, "Random has no fixed order");
+p.custom = [0, 0, 7, 3];
+check(same(m.patternOrder(6, 2, p), [0, 0, 7, 3]), "Custom ignores length");
+check(m.unitOrder(4, 8) === null && m.unitOrder(6, 8) === null && same(m.unitOrder(1, 3), [2, 1, 0]),
+    "the unit's Shuffle/Custom orders are not predictable from outside");
+const perm = m.shufflePermutation(Math.random);
+check(same(perm.slice().sort(), [0, 1, 2, 3, 4, 5, 6, 7]), "shufflePermutation is a permutation");
+
+// ------------------------------------------------------------------ model: notes
+check(same(m.noteInfo(60), {name: "C3", step: 0}) && same(m.noteInfo(70), {name: "Bb3", step: 6}),
+    "C3 = step 1, Bb3 = step 7 (Live's octave names)");
+check(m.noteInfo(71).step === 7 && m.noteInfo(0).step === 0 && m.noteInfo(127).step === 4, "octave-independent");
+check([61, 63, 66, 68].every(n => m.noteInfo(n).step === -1), "other notes = 'next step' per the docs");
+
+// ------------------------------------------------------------------ model: program storage + editors
+const q = m.defaultProgram();
+q.seq = 1;
+q.swing = 1;
+q.ppqn = 12;
+m.setMicro(q, 2, -30);
+m.setMicro(q, 3, 999);
+m.setRepeat(q, 4, 5);
+m.setRepeat(q, 5, 0);
+check(q.micro[3] === 60 && q.repeat[5] === 1, "editors clamp: micro ±60, repeat 1..8");
+q.custom = [];
+for (let i = 0; i < 20; i++) m.customAppend(q, i % 8);
+check(q.custom.length === 16, "custom order holds at most 16 steps");
+m.customBackspace(q);
+check(q.custom.length === 15, "custom undo removes the last step");
+const back = m.parseProgram(m.serializeProgram(q));
+check(same(back, q), "program survives serialize/parse");
+check(same(m.parseProgram([1, 2, 3]), m.defaultProgram()), "a malformed stored program falls back to the default");
+const bad = m.serializeProgram(q);
+bad[3] = 7;
+check(m.parseProgram(bad).ppqn === 24, "an invalid PPQN falls back to 24");
+m.editAction(q, "micro", "save");
+m.editAction(q, "micro", "clear");
+check(q.micro.every(v => v === 0) && q.saved.micro[2] === -30, "Clear zeroes, Save kept the old values");
+m.editAction(q, "micro", "restore");
+check(q.micro[2] === -30, "Restore brings the saved microtiming back");
+m.editAction(q, "repeat", "clear");
+check(q.repeat.every(v => v === 1), "Multistep Clear = every step plays once");
+
+// ------------------------------------------------------------------ model: APP cursor
+const r = m.defaultProgram();
+r.repeat[1] = 3;
+const cur = m.createCursor();
+const steps = [];
+for (let i = 0; i < 7; i++) steps.push(m.advanceCursor(cur, r, 0, 3, Math.random).step);
+check(same(steps, [0, 1, 1, 1, 2, 0, 1]), `Multistep repeats step 2 three times: ${steps}`);
+r.swing = 1;
+r.micro[0] = 18;
+const c2 = m.createCursor();
+const evs = [0, 1, 2].map(() => m.advanceCursor(c2, r, 0, 8, Math.random));
+check(near(evs[0].offset, 0.1) && near(evs[1].offset, 1 / 3) && near(evs[2].offset, 0), "micro 18/180 = 0.1 beat; swing delays odd slots 1/3");
+const c3 = m.createCursor();
+const rnd = [0.99, 0.0, 0.5].map(v => m.advanceCursor(c3, m.defaultProgram(), 5, 4, () => v).step);
+check(same(rnd, [3, 0, 2]), "Random picks within the length");
+check(same([3, 4, 6, 0, 1].map(m.slotGrid), [12, 6, 3, 48, 36]), "every clock factor is whole metro grid units");
+
+// ------------------------------------------------------------------ model: transport
+const t = m.createTransport();
+check(m.transportState(t) === "unknown" && m.lampState(t).lamp === "off", "before any observation: unknown, lamp off");
+m.observeTransport(t, false, 0);
+check(m.transportState(t) === "stopped", "stopped at the top");
+check(m.observeTransport(t, true, 0.02) === "start", "playing from the top = MIDI Start (step 1)");
+check(same(m.lampState(t), {lamp: "red", source: "observed"}), "playing: red lamp, observed");
+m.observeTransport(t, true, 2.5);
+check(m.predictedSlot(t) === 2, "×1: 2.5 beats in = third step");
+check(m.observeTransport(t, false, 2.6) === "stop" && t.lastSlot === 2, "stop remembers the step");
+check(m.transportState(t) === "paused" && m.lampState(t).lamp === "ember", "stopped mid-song: paused, ember lamp");
+check(m.observeTransport(t, true, 2.62) === "continue" && t.anchorSlot === 3, "Continue resumes after the last step");
+m.observeTransport(t, true, 3.6);
+check(m.predictedSlot(t) === 4, "and counts on from there");
+m.setTransportRate(t, 2);
+m.observeTransport(t, true, 4.1);
+check(m.predictedSlot(t) === 5, "a clock-factor change re-anchors instead of jumping");
+m.commandTransport(t, "stop", 1000);
+check(same(m.lampState(t), {lamp: "pending", source: "commanded"}), "a RUN press shows as commanded until Live confirms");
+check(!m.expireTransport(t, 1500) && m.expireTransport(t, 1900) && /STOP/.test(t.warning), "unconfirmed after 800 ms -> warning");
+m.commandTransport(t, "stop", 2000);
+m.observeTransport(t, false, 4.2);
+check(t.pending === null && t.warning === "", "Live's confirmation clears the pending command");
+const loaded = m.createTransport();
+check(m.observeTransport(loaded, true, 33) === "", "device loaded mid-play: no Start/Continue is claimed");
+
+// ------------------------------------------------------------------ model: LCD
+const view = {page: "play", pattern: 0, length: 8, factor: 3, source: 0, tempo: 120, state: "playing", program: m.defaultProgram(),
+    sel: 0, channel: 1, message: ""};
+let rows = m.lcdLines(view);
+check(rows[0] === "NORMAL             8" && rows[1] === "MIDI 120.0 x1    RUN", `LCD play: ${JSON.stringify(rows)}`);
+rows = m.lcdLines(Object.assign({}, view, {factor: 5, tempo: 97.25, state: "paused"}));
+check(rows[1] === "MIDI 97.3* x3  PAUSE", `factor shown with '*' like the unit: ${rows[1]}`);
+rows = m.lcdLines(Object.assign({}, view, {source: 1}));
+check(rows[1].indexOf("EXT  TRIGGER IN") === 0, "EXT: no BPM claimed");
+rows = m.lcdLines(Object.assign({}, view, {pattern: 6}));
+check(rows[0].slice(-1) === "C", "Custom: length isn't shown (the unit ignores CC16)");
+rows = m.lcdLines(Object.assign({}, view, {message: "SENT CC17 = 64"}));
+check(rows[1] === "SENT CC17 = 64      ", "messages take over row 2 briefly");
+["custom", "timing", "repeat", "setup"].forEach(pg => {
+    const rr = m.lcdLines(Object.assign({}, view, {page: pg, channel: 9}));
+    check(rr.every(x => x.length === 20), `LCD ${pg}: 2 x 20 characters ${JSON.stringify(rr)}`);
+});
+check(m.stepConfidence({seq: 0, source: 0, state: "playing"}) === "PREDICTED" &&
+    m.stepConfidence({seq: 1, source: 2, state: "playing"}) === "SENT" &&
+    m.stepConfidence({seq: 0, source: 1, state: "playing"}) === "UNIT CLOCK", "step-light confidence labels");
+
+// ------------------------------------------------------------------ engine (APP sequencer)
+function engine() {
+    const e = load(path.join(ROOT, "device", "dthing_engine.js"));
+    e.ctx.setup(0, 4, 3, 1);
+    e.ctx.tempo(120);
+    return e;
+}
+let e = engine();
+for (let i = 0; i < 24; i++) e.ctx.bang();
+const notes = e.out.filter(o => o[0] === 0);
+check(same(notes.slice(0, 3), [[0, 60, 0], [0, 62, 500], [0, 64, 500]]),
+    `first tick plays step 1 now and schedules step 2 one beat ahead: ${JSON.stringify(notes.slice(0, 3))}`);
+check(notes.length === 3, "×1 at 120 BPM: one step per 12 ticks (one beat)");
+e = engine();
+e.ctx.prog.apply(null, (() => { const x = m.defaultProgram(); x.swing = 1; return m.serializeProgram(x); })());
+e.ctx.bang();
+check(near(e.out[1][2], 500 + 500 / 3), "swing: the second step lands 1/3 beat late");
+e = engine();
+e.ctx.setup(0, 4, 6, 1);
+e.ctx.prog.apply(null, (() => { const x = m.defaultProgram(); x.micro[1] = -60; return m.serializeProgram(x); })());
+e.ctx.bang();
+check(e.out[1][2] === 0, "an early offset larger than a ×4 step is clamped to 'now'");
+e = engine();
+e.ctx.bang();
+e.ctx.transport(0);
+check(same(e.out[e.out.length - 1], [1, "clear"]), "Live stop clears pending notes");
+e.out.length = 0;
+e.ctx.bang();
+check(e.out[0][1] === 62 && e.out[0][2] === 0, "Continue plays the step that was cut off, at once");
+e.ctx.reset();
+e.out.length = 0;
+e.ctx.bang();
+check(e.out[0][1] === 60, "reset (Live at the top) starts again at step 1");
+e.ctx.setup(0, 4, 3, 0);
+e.out.length = 0;
+e.ctx.bang();
+check(e.out.length === 0, "UNIT mode: the APP sequencer sends nothing");
+
+// ------------------------------------------------------------------ panel
+function panel(opts) {
+    const d = load(path.join(ROOT, "device", "dthing_panel.js"), opts);
+    d.ctx.bang();
+    d.paint();
+    return d;
+}
+const msgs = d => d.out.map(o => o.slice(1));
+const has = (d, msg) => msgs(d).some(x => same(x, msg));
+
+let d = panel();
+check(d.live.apis.length === 2 && d.tasks.length === 1, "init: observes Live's transport and tempo, starts the frame task");
+d.out.length = 0;
+d.ctx.param("length", 3);
+d.ctx.param("pattern", 2);
+d.ctx.param("clock", 4);
+check(has(d, ["cc", 16, 48]) && has(d, ["cc", 17, 32]) && has(d, ["cc", 18, 64]), "parameter echoes send CC16/17/18");
+check(has(d, ["engine", "setup", 2, 4, 4, 0]), "and keep the APP sequencer's settings in step");
+const before = d.ctx.program.shuffle.slice();
+let notified = d.ctx.notified || 0;
+d.ctx.param("pattern", 4);
+check(d.ctx.notified > notified, "picking Shuffle makes a new permutation (stored with the set)");
+d.ctx.param("pattern", 4);
+check(same(d.ctx.state.pattern, 4), "re-sending Shuffle doesn't reshuffle");
+
+function stepXY(s) {
+    return [160 + s * 52 + 26, 92 + 7 + 16];
+}
+d = panel();
+d.out.length = 0;
+d.ctx.onclick(...stepXY(6), 1, 0, 0, 0, 0, 0);
+check(has(d, ["note", 70]), "PLAY page: step 7 key sends Bb (note 70)");
+d.ctx.onclick(38, 60, 1, 0, 0, 0, 0, 0);
+check(same(d.live.calls, ["start_playing"]) && d.ctx.lampState(d.ctx.transport).lamp === "pending",
+    "RUN while stopped: start_playing, lamp shows the command as pending");
+d.live.notify("is_playing", 1);
+check(d.ctx.lampState(d.ctx.transport).lamp === "red", "Live confirms: RUN lit red (observed)");
+d.paint();
+d.ctx.onclick(38, 60, 1, 0, 0, 0, 0, 0);
+check(d.live.calls[1] === "stop_playing", "RUN while playing: stop_playing");
+d.live.notify("is_playing", 0);
+d.ctx.onclick(38, 60, 1, 0, 1, 0, 0, 0);
+check(d.live.calls[2] === "continue_playing", "Shift+RUN while stopped: continue_playing (MIDI Continue)");
+d.ctx.transport.pending.at -= 1000;
+d.frame();
+check(/LIVE DIDN'T START/.test(d.ctx.transport.warning), "a command Live never confirms is reported, not assumed");
+
+d = panel();
+d.live.current_song_time = 0;
+d.out.length = 0;
+d.frame();
+check(has(d, ["engine", "reset"]), "Live parked at the top: APP sequencer reset (next start = step 1)");
+d.live.notify("is_playing", 1);
+d.live.current_song_time = 2.5;
+d.frame();
+check(same(d.ctx.currentStep(), {step: 2, index: 2, sure: false}), "UNIT + MIDI Clock: step 3 predicted, not confirmed");
+d.ctx.param("source", 1);
+check(d.ctx.currentStep().step === -1, "EXT clock: the unit's step is not shown at all");
+d.out.length = 0;
+d.live.notify("is_playing", 0);
+check(has(d, ["engine", "transport", 0]), "Live stop is passed to the APP sequencer");
+
+d = panel();
+d.ctx.program.seq = 1;
+d.live.notify("is_playing", 1);
+d.ctx.sentmsg(0x90, 64, 100);
+check(same(d.ctx.currentStep(), {step: 2, sure: true}), "APP mode: the lit step is the note that actually left");
+d.ctx.sentmsg(0x90, 64, 100);
+check(d.ctx.state.repeatRun === 2, "a repeated step is counted for the repeat badge");
+d.ctx.notein(61, 90);
+check(d.ctx.state.message === "IN C#3 > NEXT?", `incoming non-step note explained: ${d.ctx.state.message}`);
+d.ctx.ccin(17, 112);
+check(/IGNORED/.test(d.ctx.state.message), "incoming CC17 band 7 shown as ignored");
+
+d = panel();
+d.ctx.state.page = "timing";
+d.paint();
+d.out.length = 0;
+d.ctx.onwheel(...stepXY(2), 0, 1, 0, 0, 0, 0, 0);
+d.ctx.onwheel(...stepXY(2), 0, 1, 0, 1, 0, 0, 0);
+check(d.ctx.program.micro[2] === 6 && d.ctx.state.sel === 2, "TIMING: wheel nudges microtiming (+1, Shift +5)");
+check(msgs(d).some(x => x[0] === "engine" && x[1] === "prog"), "edits reach the APP sequencer");
+d.ctx.ondblclick(...stepXY(2), 1, 0, 0, 0, 0, 0);
+check(d.ctx.program.micro[2] === 0, "double-click resets the step");
+d.ctx.state.page = "custom";
+d.ctx.program.custom = [];
+d.paint();
+[3, 3, 0].forEach(s => d.ctx.onclick(...stepXY(s), 1, 0, 0, 0, 0, 0));
+check(same(d.ctx.program.custom, [3, 3, 0]), "CUSTOM: step keys record the order");
+d.ctx.state.page = "repeat";
+d.paint();
+d.ctx.onclick(...stepXY(5), 1, 0, 0, 0, 0, 0);
+check(d.ctx.program.repeat[5] === 2, "REPEAT: a step key counts up");
+
+d = panel();
+d.out.length = 0;
+d.ctx.onwheel(618, 80, 0, -1, 0, 0, 0, 0, 0);
+check(has(d, ["length", 6]), "wheel on LENGTH steps the parameter down");
+d.ctx.onclick(670, 26, 1, 0, 0, 0, 0, 0);
+check(has(d, ["source", 1]), "clicking EXTERNAL sets the CLOCK SWITCH parameter");
+const stored = d.ctx.getvalueof();
+const d2 = panel();
+d2.ctx.setvalueof.apply(null, stored.map((v, i) => i === 1 ? 1 : v));
+check(d2.ctx.program.seq === 1, "the stored program is restored from Live");
+
+// Every page × mode × clock × transport state draws without errors and with finite geometry.
+d = panel({width: 1170, height: 254});
+let drawn = 0;
+["play", "custom", "timing", "repeat", "setup"].forEach(pg => [0, 1].forEach(seq => [0, 1, 2].forEach(src =>
+    [0, 1].forEach(pl => [0, 2, 5, 6].forEach(pat => {
+        d.ctx.state.page = pg;
+        d.ctx.program.seq = seq;
+        d.ctx.param("source", src);
+        d.ctx.param("pattern", pat);
+        d.live.notify("is_playing", pl);
+        d.live.current_song_time = pl ? 7.3 : 0;
+        d.frame();
+        d.paint();
+        drawn++;
+    })))));
+check(drawn === 240, "240 panel states painted without errors (also at 1.5x size)");
+
+console.log(`\n${failures.length ? "FAILED " + failures.length : "ALL PASS"}`);
+process.exit(failures.length ? 1 : 0);

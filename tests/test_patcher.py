@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Checks the generated D-Thing patcher: structure, parameters, and the exact bytes each control sends
-(a tiny Max message simulator for the objects the device uses, since Max itself can't run here)."""
+"""Checks the generated D-Thing patcher: structure, parameters, and the exact bytes each path sends
+(a tiny Max message simulator for the objects the device uses, since Max itself can't run here). The panel's own
+logic (jsui) is covered by tests/test_js.js; here the jsui is a recorder plus a source of outlet messages."""
 import json
 import os
 import subprocess
@@ -31,31 +32,48 @@ def by_text(text):
     return [i for i, b in BOXES.items() if b.get("text") == text]
 
 
+def by_prefix(prefix):
+    return next(i for i, b in BOXES.items() if b.get("text", "").startswith(prefix))
+
+
+PANEL = next(i for i, b in BOXES.items() if b["maxclass"] == "jsui")
+
 # ------------------------------------------------------------------ structure
 for l in LINES:
     src, dst = BOXES.get(l["source"][0]), BOXES.get(l["destination"][0])
     ok = src and dst and l["source"][1] < src["numoutlets"] and l["destination"][1] < dst["numinlets"]
     check(ok, f"line {l['source']} -> {l['destination']} uses existing outlet/inlet")
-kinds = [b["box"]["maxclass"] for b in PATCHER["boxes"]]
-check(kinds.index("panel") == len(kinds) - kinds.count("panel"), "panels are last (drawn underneath)")
-longnames = [b["saved_attribute_attributes"]["valueof"]["parameter_longname"] for b in BOXES.values()
-             if b.get("parameter_enable")]
+params = {b["varname"]: b["saved_attribute_attributes"]["valueof"] for b in BOXES.values() if b.get("parameter_enable")}
+longnames = [v["parameter_longname"] for v in params.values()]
 check(len(longnames) == len(set(longnames)), f"{len(longnames)} parameter longnames are unique")
+expected = {"Length", "Pattern", "Clock", "ClockSource", "Channel", "Resend", "Program"} | {f"Step{i}" for i in range(1, 9)}
+check(set(params) == expected, f"every earlier parameter is kept, plus Program: {sorted(params)}")
+check(params["Program"]["parameter_type"] == 3 and params["Program"]["parameter_invisible"] == 1,
+      "Program = stored-only Blob parameter on the panel")
+check(params["Clock"]["parameter_enum"] == ["÷4", "÷3", "÷2", "×1", "×2", "×3", "×4"]
+      and params["Clock"]["parameter_initial"] == [3], "CLOCK options in CC18 band order (fw 1.9), default ×1")
+check(len(params["Pattern"]["parameter_enum"]) == 7 and params["Pattern"]["parameter_enum"][6] == "Custom",
+      "PATTERN = the 7 CC17 bands (band 7 is ignored by the unit, not offered)")
 check(not any(b.get("text", "").startswith("node.script") for b in BOXES.values()), "no node.script (pure Max)")
-for b in BOXES.values():
-    if b.get("presentation"):
-        x, y, w, h = b["presentation_rect"]
-        check(x >= 0 and y >= 0 and x + w <= PATCHER["devicewidth"] + 0.5 and y + h <= 169,
-              f"{b.get('text') or b.get('varname') or b['maxclass']} fits the device")
+presented = [b for b in BOXES.values() if b.get("presentation")]
+check(len(presented) == 1 and presented[0]["maxclass"] == "jsui", "the jsui panel is the only presentation object")
+check(presented[0]["presentation_rect"] == [0, 0, PATCHER["devicewidth"], 169], "panel fills the device (169 px tall)")
+check(BOXES[PANEL]["filename"] == "dthing_panel.js", "panel loads the generated dthing_panel.js")
+for name in ("dthing_panel.js", "dthing_engine.js"):
+    with open(os.path.join(DEVICE, name), "rb") as f:
+        data = f.read()
+    check(all(c < 128 for c in data), f"{name} is plain ASCII")
 
 
 # ------------------------------------------------------------------ simulator
 class Sim:
-    """Depth-first Max message passing: outlets fire right to left, like Max."""
+    """Depth-first Max message passing: outlets fire right to left, like Max. Messages are ints, 'bang' or lists."""
 
     def __init__(self):
         self.sent = []
         self.state = {}
+        self.panel = []      # messages the jsui received
+        self.engine = []     # messages the APP sequencer js received
 
     def emit(self, oid, outlet, value):
         for l in LINES:
@@ -67,8 +85,8 @@ class Sim:
         cls, text = b["maxclass"], b.get("text", "")
         args = text.split()[1:]
         st = self.state.setdefault(oid, {})
-        if isinstance(v, str) and v.startswith("active "):
-            st["active"] = int(v.split()[1])
+        if cls == "jsui":
+            self.panel.append(v)
         elif cls in ("live.tab", "live.numbox"):
             if v != "bang":
                 st["v"] = v
@@ -78,12 +96,26 @@ class Sim:
             self.emit(oid, 0, v)
         elif cls == "message":
             self.emit(oid, 0, int(text) if text.lstrip("-").isdigit() else text)
-        elif cls == "comment":
-            st["text"] = v
         elif cls != "newobj":
+            return
+        elif text.startswith("js dthing_engine"):
+            self.engine.append(v)
+        elif text.startswith("js "):
             return
         elif text.startswith("route 1 bang"):
             self.emit(oid, 0 if v == 1 else 1 if v == "bang" else 2, v)
+        elif text.startswith("route "):
+            words = v if isinstance(v, list) else [v]
+            if words[0] in args:
+                rest = words[1:]
+                self.emit(oid, args.index(words[0]), rest[0] if len(rest) == 1 else rest or "bang")
+            else:
+                self.emit(oid, len(args), v)
+        elif text.startswith("prepend "):
+            self.emit(oid, 0, args + (v if isinstance(v, list) else [v]))
+        elif text.startswith("unpack"):
+            for k in reversed(range(len(args))):
+                self.emit(oid, k, v[k])
         elif text.startswith(("+ ", "- ", "* ")):
             if inlet == 1:
                 st["arg"] = v
@@ -95,8 +127,6 @@ class Sim:
         elif text.startswith("sel "):
             outs = [int(a) for a in args]
             self.emit(oid, outs.index(v) if v in outs else len(outs), "bang" if v in outs else v)
-        elif text.startswith("prepend "):
-            self.emit(oid, 0, f"{args[0]} {v}")
         elif text.startswith("i "):
             if inlet == 1:
                 st["v"] = v
@@ -114,6 +144,9 @@ class Sim:
             for vel in (int(args[0]), 0):  # note-on, then the scheduled note-off
                 self.emit(oid, 1, vel)
                 self.emit(oid, 0, v)
+        elif text.startswith("pipe"):
+            if inlet == 0 and isinstance(v, list):
+                self.emit(oid, 0, v[0])     # the delay is the engine's business; the pitch comes out
         elif text.startswith("gate"):
             if inlet == 0:
                 st["open"] = v
@@ -122,61 +155,100 @@ class Sim:
         elif text == "iter":
             for x in v:
                 self.emit(oid, 0, x)
+        elif text == "midiin":
+            self.emit(oid, 0, v)
         elif text == "midiout":
             self.sent.append(v)
+        elif text == "midiparse":
+            buf = st.setdefault("buf", [])
+            buf.append(v)
+            if len(buf) == 3:
+                kind = buf[0] & 0xF0
+                if kind == 0x90:
+                    self.emit(oid, 0, buf[1:])
+                elif kind == 0xB0:
+                    self.emit(oid, 2, buf[1:])
+                buf.clear()
         elif text.startswith("delay"):
             self.emit(oid, 0, "bang")
         elif text == "live.thisdevice":
             self.emit(oid, 0, "bang")
 
 
-def run(actions, ready=True, sim=None):
+def ready(sim=None):
     sim = sim or Sim()
-    if ready:
-        sim.recv(by_text("live.thisdevice")[0], 0, "bang")
-    for target, value in actions:
-        sim.recv(by_varname(target), 0, value)
-    return sim.sent
+    sim.recv(by_text("live.thisdevice")[0], 0, "bang")
+    sim.panel.clear()
+    return sim
 
 
-check(run([("Length", 3)], ready=False) == [], "nothing is sent before the load gate opens")
-check(run([("Length", 3)]) == [0xB0, 16, 48], "LENGTH position 4 -> B0 10 30")
-check(run([("Pattern", 7)]) == [0xB0, 17, 112], "PATTERN position 8 -> B0 11 70")
-check(run([("Clock", 0)]) == [0xB0, 18, 0], "CLOCK ×1 -> B0 12 00")
-check(run([("Channel", 5), ("Clock", 5)]) == [0xB4, 18, 80], "channel 5 -> CC on B4")
-check(run([("Step1", 1)]) == [0x90, 60, 100, 0x90, 60, 0], "STEP 1 -> C note on + off")
-check(run([("Channel", 2), ("Step7", 1)]) == [0x91, 70, 100, 0x91, 70, 0], "STEP 7 -> B♭ on channel 2")
-sent = run([("Resend", 1)])
-check(sent == [0xB0, 16, 112, 0xB0, 17, 0, 0xB0, 18, 0], "RESEND sends initial CC16, CC17, CC18 once each")
-check(run([("Step3", 0)]) == [], "releasing a step button sends nothing")
+def panel_says(sim, *msg):
+    sim.emit(PANEL, 0, list(msg))
+    return sim
 
 
-def hint_text(sim):
-    return " ".join(sim.state.get(b, {}).get("text", "") for b, x in BOXES.items()
-                    if x["maxclass"] == "comment" and x.get("presentation_rect", [0, 0])[1] == 123)
+def param(sim, name, value):
+    sim.recv(by_varname(name), 0, value)
+    return sim
 
 
-check(run([("ClockSource", 1), ("Length", 3), ("Clock", 2), ("Resend", 1)]) == [],
-      "SWITCH = EXTERNAL: no CCs, no RESEND")
-check(run([("ClockSource", 2), ("Step2", 1)]) == [0x90, 62, 100, 0x90, 62, 0], "SWITCH = INTERNAL: steps still sent")
-check(run([("ClockSource", 1), ("Step8", 1)]) == [0x90, 71, 100, 0x90, 71, 0], "SWITCH = EXTERNAL: steps still sent")
-sim = Sim()
-run([("Length", 3), ("ClockSource", 2)], sim=sim)
-check(sim.state[by_varname("Length")].get("active") == 0 and sim.state[by_varname("Resend")].get("active") == 0,
-      "SWITCH = INTERNAL greys out the CC rows and RESEND")
-check("Internal" in hint_text(sim), f"SWITCH = INTERNAL hint: {hint_text(sim)!r}")
+check(panel_says(Sim(), "cc", 16, 48).sent == [], "nothing is sent before the load gate opens")
+check(panel_says(ready(), "cc", 17, 64).sent == [0xB0, 17, 64], "panel 'cc 17 64' -> B0 11 40")
+check(panel_says(param(ready(), "Channel", 5), "cc", 18, 80).sent == [0xB4, 18, 80], "channel 5 -> CC on B4")
+check(panel_says(ready(), "note", 60).sent == [0x90, 60, 100, 0x90, 60, 0], "panel 'note 60' -> C note on + off")
+check(param(param(ready(), "Channel", 2), "Step7", 1).sent == [0x91, 70, 100, 0x91, 70, 0],
+      "STEP 7 parameter -> B♭ on channel 2")
+check(param(ready(), "Step3", 0).sent == [], "releasing a step parameter sends nothing")
+
+sim = panel_says(ready(), "length", 3)
+check(["param", "length", 3] in sim.panel and sim.state[by_varname("Length")]["v"] == 3,
+      "panel 'length 3' sets the Length parameter, which echoes 'param length 3' to the panel")
+check(sim.sent == [], "a parameter change alone sends no CC (the panel computes it)")
+sim = param(ready(), "Pattern", 4)
+check(sim.panel == [["param", "pattern", 4]], "automation of Pattern reaches the panel")
+sim = panel_says(ready(), "resend")
+check(sim.panel == [["param", "length", 7], ["param", "pattern", 0], ["param", "clock", 3]],
+      f"RESEND re-outputs Length, Pattern, Clock to the panel: {sim.panel}")
+check(param(ready(), "Resend", 1).panel == sim.panel, "the RESEND parameter does the same")
+sim = panel_says(ready(), "cc", 17, 16)
+check(["sentmsg", 0xB0, 17, 16] in sim.panel, "what leaves the load gate is echoed to the panel (sentmsg)")
+
+sim = panel_says(ready(), "source", 1)
+check(["param", "source", 1] in sim.panel, "panel 'source 1' sets SWITCH, echoed to the panel")
+check(panel_says(sim, "cc", 16, 48).sent == [], "SWITCH = EXTERNAL: CCs blocked")
+check(panel_says(sim, "note", 71).sent == [0x90, 71, 100, 0x90, 71, 0], "SWITCH = EXTERNAL: steps still sent")
+sim.panel.clear()
+panel_says(sim, "source", 0)
+check(["param", "length", 7] in sim.panel and ["param", "clock", 3] in sim.panel,
+      "back to MIDI resends: the CC parameters re-output to the panel")
 sim.sent.clear()
-run([("ClockSource", 0)], sim=sim)
-check(len(sim.sent) == 9 and sim.sent[:3] == [0xB0, 16, 48] and sim.state[by_varname("Length")].get("active") == 1,
-      "back to MIDI re-enables and resends the stored CCs")
-check(run([("ClockSource", 1)], ready=False) == [], "SWITCH recall while loading sends nothing")
-hints = [b.get("text", "") for b in BOXES.values() if b["maxclass"] == "message" and b["text"].startswith("set ")]
-check(len(hints) == 6 and not any(c in h for h in hints for c in ",;$"), "6 hint messages, no Max separators")
+check(panel_says(sim, "cc", 16, 48).sent == [0xB0, 16, 48], "back to MIDI: CCs pass again")
+check(param(Sim(), "ClockSource", 1).sent == [], "SWITCH recall while loading sends nothing")
+
+sim = panel_says(ready(), "engine", "tempo", 128)
+check(sim.engine == [["tempo", 128]], "panel 'engine …' reaches the APP sequencer")
+sim = ready()
+sim.emit(by_prefix("js dthing_engine"), 0, [64, 120.0])
+check(sim.sent == [0x90, 64, 100, 0x90, 64, 0], "APP sequencer [pitch delay] -> pipe -> E note on + off")
+metro = by_prefix("metro")
+check(BOXES[metro]["text"] == "metro 40 ticks @quantize 40 ticks", "APP metro: 1/12 beat, tempo-relative")
+check(any(l["source"][0] == metro and l["destination"][0] == by_prefix("js dthing_engine") for l in LINES),
+      "metro drives the APP sequencer")
+check(any(l["destination"][0] == metro and BOXES[l["source"][0]].get("text") == "1" for l in LINES),
+      "load gate opener turns the metro on")
+
+sim = ready()
+for byte in (0x90, 62, 90):
+    sim.recv(by_text("midiin")[0], 0, byte)
+check(sim.sent == [0x90, 62, 90], "clip notes pass through unchanged")
+check(["notein", 62, 90] in sim.panel, "clip notes are copied to the panel")
+for byte in (0xB0, 17, 32):
+    sim.recv(by_text("midiin")[0], 0, byte)
+check(["ccin", 17, 32] in sim.panel, "clip CCs are copied to the panel")
 
 # ------------------------------------------------------------------ routing-status logic (node)
 js = subprocess.run(["node", "-e", """
 const r = require(process.argv[1]);
-const t = (n) => JSON.stringify(r.statusFor(n));
 console.log([
   r.routeName(['{"output_routing_type": {"display_name": "DOREMiDi", "identifier": 7}}']) === 'DOREMiDi',
   r.routeName([]) === '',
@@ -184,10 +256,11 @@ console.log([
   r.statusFor('SYNTRX II')[0] === true,
   r.statusFor('No Output')[0] === false,
   r.statusFor('Midihub MH-04DM4S6 A')[0] === false,
+  /^[\\x00-\\x7f]*$/.test(r.statusFor('No Output')[1] + r.statusFor('X')[1] + r.statusFor('SYNTRX II')[1]),
 ].join(' '));
 """, os.path.join(DEVICE, "dthing_route.js")], capture_output=True, text=True)
 results = js.stdout.split()
-check(len(results) == 6 and all(r == "true" for r in results), f"route status logic (node): {js.stdout.strip() or js.stderr}")
+check(len(results) == 7 and all(r == "true" for r in results), f"route status logic (node): {js.stdout.strip() or js.stderr}")
 
 print(f"\n{'FAILED ' + str(len(failures)) if failures else 'ALL PASS'}")
 sys.exit(1 if failures else 0)

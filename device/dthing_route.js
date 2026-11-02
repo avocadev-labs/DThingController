@@ -5,8 +5,6 @@ autowatch = 0;
 inlets = 1;
 outlets = 1;
 
-var OK_COLOR = [0.45, 0.85, 0.45, 1.0];
-var WARN_COLOR = [0.98, 0.66, 0.18, 1.0];
 var trackApi = null;
 
 /**
@@ -26,18 +24,17 @@ function routeName(raw) {
  * @return [ok (bool), text]
  */
 function statusFor(name) {
-    if (/doremidi/i.test(name)) return [true, "MIDI To: " + name + "  ✓"];
+    if (/doremidi/i.test(name)) return [true, "MIDI To: " + name];
     // Avocado MIDI Hub publishes the DOREMiDi cable under its assigned instrument's name.
-    if (/syntrx/i.test(name)) return [true, "MIDI To: " + name + "  ✓ (Avocado MIDI Hub → DOREMiDi)"];
-    if (name === "" || /^no output$/i.test(name)) return [false, "MIDI To: none  →  set this track's MIDI To = DOREMiDi"];
-    return [false, "MIDI To: " + name + "  →  the D-Thing is on DOREMiDi"];
+    if (/syntrx/i.test(name)) return [true, "MIDI To: " + name + " (Hub > DOREMiDi)"];
+    if (name === "" || /^no output$/i.test(name)) return [false, "MIDI To: none - set it to DOREMiDi"];
+    return [false, "MIDI To: " + name + " - unit is on DOREMiDi"];
 }
 
 function report() {
     if (!trackApi) return;
     var status = statusFor(routeName(trackApi.get("output_routing_type")));
-    outlet(0, "textcolor", status[0] ? OK_COLOR : WARN_COLOR);
-    outlet(0, "set", status[1]);
+    outlet(0, "midito", status[0] ? 1 : 0, status[1]);  // the panel colours it green (ok) or amber
 }
 
 // Called by live.thisdevice once the Live API is safe to use.

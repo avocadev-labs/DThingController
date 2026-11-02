@@ -1,0 +1,888 @@
+// panel.js — the D-Thing hardware panel (jsui, mgraphics). Draws the unit, turns clicks into parameter changes,
+// CCs and step notes, and observes Live's transport, which is the device's ONE transport state: Live's MIDI Sync turns
+// it into MIDI Start/Continue/Stop for the unit. The unit has no MIDI out, so its own state is shown as assumed.
+// build_device.py prepends model.js. Inlet messages come from the patcher (see build_device.py); outlet 0 sends
+//   length|pattern|clock|source|channel <index>   -> the hidden Live parameters (which echo back here)
+//   cc <num> <value> / note <pitch> / resend      -> the MIDI builders
+//   engine <message…>                             -> the APP sequencer
+autowatch = 0;
+inlets = 1;
+outlets = 1;
+mgraphics.init();
+mgraphics.relative_coords = 0;
+mgraphics.autofill = 0;
+
+var VW = 780;           // design size; the drawing scales to the box
+var VH = 169;
+var FRAME_MS = 33;
+var PRESS_MS = 140;
+var FLASH_MS = 220;
+var MESSAGE_MS = 1600;
+var KNOB_DRAG_PX = 14;  // vertical pixels per option when dragging a knob
+
+var C = {
+    shellTop: [0.165, 0.165, 0.18, 1], shellBottom: [0.085, 0.085, 0.095, 1], edge: [0.30, 0.30, 0.33, 1],
+    engrave: [0.62, 0.62, 0.66, 1], dim: [0.40, 0.40, 0.44, 1], white: [0.93, 0.93, 0.95, 1],
+    red: [1.0, 0.16, 0.12, 1], redGlow: [1.0, 0.10, 0.05, 1], ember: [0.55, 0.08, 0.05, 1],
+    amber: [1.0, 0.66, 0.18, 1], green: [0.40, 0.88, 0.48, 1], cyan: [0.30, 0.85, 0.92, 1],
+    violet: [0.72, 0.56, 1.0, 1], lcdTop: [0.05, 0.16, 0.30, 1], lcdBottom: [0.02, 0.08, 0.17, 1],
+    lcdText: [0.80, 0.93, 1.0, 1], lcdCell: [0.20, 0.36, 0.55, 0.22], capTop: [0.25, 0.25, 0.27, 1],
+    capBottom: [0.12, 0.12, 0.13, 1], warm: [1.0, 0.78, 0.45, 1]
+};
+var SWITCH_STEP = 58;   // spacing of the CLOCK SWITCH positions
+var KNOBS = [   // row = CC16/17/18, the parameter each knob drives
+    {id: "length", cc: 16, label: "LENGTH", color: C.amber, cx: 618, count: 8},
+    {id: "pattern", cc: 17, label: "PATTERN", color: C.cyan, cx: 680, count: 7},
+    {id: "clock", cc: 18, label: "CLOCK", color: C.violet, cx: 742, count: 7}
+];
+var KNOB_Y = 80;
+var KNOB_R = 15;
+var STEP_X = 160;
+var STEP_W = 52;
+var STEP_Y = 92;
+var PAGES = ["play", "custom", "timing", "repeat", "setup"];
+var PAGE_LABELS = ["PLAY", "CUSTOM", "TIMING", "REPEAT", "SETUP"];
+var EDIT_PAGE_KIND = {custom: "custom", timing: "micro", repeat: "repeat"};
+
+var state = {
+    ready: false, length: 8, pattern: 0, clock: CLOCK_NORMAL, source: 0, channel: 1, tempo: 120,
+    page: "play", sel: 0, midiTo: {ok: false, text: "MIDI To: waiting for Live"},
+    inAt: -1e9, outAt: -1e9, message: "", messageAt: -1e9, lastStep: -1, lastStepAt: -1e9, repeatRun: 1,
+    flashAt: fill(STEP_COUNT, -1e9), pressAt: {}, engineAtTop: false
+};
+var program = defaultProgram();
+var transport = createTransport();
+var song = null;
+var tempoApi = null;
+var hits = [];
+var drag = null;
+var view = {scale: 1, ox: 0, oy: 0};
+
+function now() {
+    return new Date().getTime();
+}
+
+// ================================================================== Live + patcher I/O
+
+// live.thisdevice: the Live API is ready.
+function bang() {
+    if (state.ready) return;
+    state.ready = true;
+    song = new LiveAPI(onSong, "live_set");
+    song.property = "is_playing";
+    tempoApi = new LiveAPI(onTempo, "live_set");
+    tempoApi.property = "tempo";
+    var frameTask = new Task(frame, this);
+    frameTask.interval = FRAME_MS;
+    frameTask.repeat();
+    sendEngineAll();
+}
+
+function onSong(args) {
+    if (args[0] !== "is_playing") return;
+    var event = observeTransport(transport, args[1] === 1, transport.songTime);
+    if (event === "stop") send("engine", "transport", 0);
+    if (event) state.engineAtTop = false;
+    mgraphics.redraw();
+}
+
+function onTempo(args) {
+    if (args[0] !== "tempo") return;
+    state.tempo = Number(args[1]);
+    send("engine", "tempo", state.tempo);
+}
+
+function frame() {
+    var t = now();
+    if (song) {
+        observeTransport(transport, transport.playing, Number(song.get("current_song_time")[0]));
+        // Parked at the top: the next Live start is a MIDI Start (step 1), so the APP sequencer restarts too.
+        if (!transport.playing && transport.songTime < 1e-3 && !state.engineAtTop) {
+            state.engineAtTop = true;
+            send("engine", "reset");
+        }
+    }
+    if (expireTransport(transport, t)) flashMessage(transport.warning);
+    setTransportRate(transport, unitStepsPerBeat(state.clock, program.ppqn));
+    mgraphics.redraw();
+}
+
+function send() {
+    outlet(0, arrayfromargs(arguments));
+}
+
+function sendEngineAll() {
+    send.apply(null, ["engine", "prog"].concat(serializeProgram(program)));
+    send("engine", "setup", state.pattern, state.length, state.clock, program.seq);
+    send("engine", "tempo", state.tempo);
+}
+
+function programChanged() {
+    notifyclients();
+    send.apply(null, ["engine", "prog"].concat(serializeProgram(program)));
+}
+
+function flashMessage(text) {
+    state.message = text;
+    state.messageAt = now();
+}
+
+/**
+ * The hidden Live parameters echo every change here (clicks, automation, recall); the CC rows send their CC.
+ * @param name   length | pattern | clock | source | channel
+ * @param value  the parameter value (tab index, or channel 1-16)
+ */
+function param(name, value) {
+    if (name === "length") setLength(value);
+    else if (name === "pattern") setPattern(value);
+    else if (name === "clock") setClock(value);
+    else if (name === "source") state.source = value;
+    else if (name === "channel") state.channel = value;
+    mgraphics.redraw();
+}
+
+function setLength(i) {
+    state.length = i + 1;
+    send("cc", 16, ccValue(i));
+    afterSetting();
+}
+
+function setPattern(i) {
+    if (i === 4 && state.pattern !== 4 && state.ready) {   // like the unit: a new permutation each time it's picked
+        program.shuffle = shufflePermutation(Math.random);
+        programChanged();
+    }
+    state.pattern = i;
+    send("cc", 17, ccValue(i));
+    afterSetting();
+}
+
+function setClock(i) {
+    state.clock = i;
+    send("cc", 18, ccValue(i));
+    afterSetting();
+}
+
+function afterSetting() {
+    send("engine", "setup", state.pattern, state.length, state.clock, program.seq);
+    mgraphics.redraw();
+}
+
+// Exactly what left the device for the track's MIDI To: [status data1 data2] after the load gate.
+function sentmsg(status, d1, d2) {
+    state.outAt = now();
+    if ((status & 0xF0) === 0x90 && d2 > 0) lightNote(d1);
+    else if ((status & 0xF0) === 0xB0) flashMessage("SENT CC" + d1 + " = " + d2);
+}
+
+// Notes and CCs arriving from clips/keyboards on this track (they pass through to the unit unchanged).
+function notein(pitch, velocity) {
+    state.inAt = state.outAt = now();
+    if (velocity > 0) {
+        var info = lightNote(pitch);
+        flashMessage("IN " + info.name + (info.step >= 0 ? " > STEP " + (info.step + 1) : " > NEXT?"));  // docs vs fw 1.9: CAPABILITIES
+    }
+}
+
+function ccin(number, value) {
+    state.inAt = state.outAt = now();
+    var row = CC_NUMBERS.indexOf(number);
+    if (row < 0) return;
+    var option = optionForCc(row, value);
+    var names = [null, PATTERN_SHORT, CLOCK_LCD][row];
+    flashMessage("IN CC" + number + "=" + value + " " + (option < 0 ? "IGNORED" : names ? names[option] : "LEN " + (option + 1)));
+}
+
+function lightNote(pitch) {
+    var info = noteInfo(pitch);
+    var t = now();
+    if (info.step >= 0) {
+        state.repeatRun = info.step === state.lastStep && t - state.lastStepAt < 4000 ? state.repeatRun + 1 : 1;
+        state.lastStep = info.step;
+        state.lastStepAt = t;
+        state.flashAt[info.step] = t;
+    }
+    return info;
+}
+
+function midito(ok, text) {
+    state.midiTo = {ok: !!ok, text: arrayfromargs(arguments).slice(1).join(" ")};
+    mgraphics.redraw();
+}
+
+// Blob parameter: Live stores the program with the set.
+function getvalueof() {
+    return serializeProgram(program);
+}
+
+function setvalueof() {
+    program = parseProgram(arrayfromargs(arguments));
+    if (state.ready) sendEngineAll();
+    mgraphics.redraw();
+}
+
+function anything() {
+}
+
+// ================================================================== derived view state
+
+function transportWord() {
+    var s = transportState(transport);
+    return {playing: "PLAYING", paused: "PAUSED", stopped: "STOPPED", unknown: "WAITING"}[s];
+}
+
+// The lit step and how sure we are of it.
+function currentStep() {
+    if (program.seq || state.source !== 0) {
+        return state.lastStep >= 0 && transport.playing ? {step: state.lastStep, sure: true} : {step: -1};
+    }
+    var order = unitOrder(state.pattern, state.length);
+    var slot = predictedSlot(transport);
+    if (!order || slot < 0) return {step: -1, slot: slot};
+    return {step: order[slot % order.length], index: slot % order.length, sure: false};
+}
+
+function shownOrder() {
+    if (program.seq) return patternOrder(state.pattern, state.length, program);
+    return unitOrder(state.pattern, state.length);
+}
+
+function lcdView() {
+    var t = now();
+    return {
+        page: state.page, pattern: state.pattern, length: state.length, factor: state.clock, source: state.source,
+        tempo: state.tempo, state: transportState(transport), program: program, sel: state.sel,
+        channel: state.channel, message: t - state.messageAt < MESSAGE_MS ? state.message : ""
+    };
+}
+
+// ================================================================== drawing helpers
+
+function setc(c, alpha) {
+    mgraphics.set_source_rgba(c[0], c[1], c[2], (c[3] === undefined ? 1 : c[3]) * (alpha === undefined ? 1 : alpha));
+}
+
+function mix(a, b, k) {
+    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, 1];
+}
+
+function linear(x1, y1, x2, y2, stops) {
+    var p = mgraphics.pattern_create_linear(x1, y1, x2, y2);
+    for (var i = 0; i < stops.length; i++) {
+        var c = stops[i][1];
+        p.add_color_stop_rgba(stops[i][0], c[0], c[1], c[2], c[3] === undefined ? 1 : c[3]);
+    }
+    mgraphics.set_source(p);
+}
+
+function radial(cx, cy, r0, r1, stops) {
+    var p = mgraphics.pattern_create_radial(cx, cy, r0, cx, cy, r1);
+    for (var i = 0; i < stops.length; i++) {
+        var c = stops[i][1];
+        p.add_color_stop_rgba(stops[i][0], c[0], c[1], c[2], c[3] === undefined ? 1 : c[3]);
+    }
+    mgraphics.set_source(p);
+}
+
+function roundRect(x, y, w, h, r) {
+    mgraphics.rectangle_rounded(x, y, w, h, r * 2, r * 2);
+}
+
+function circle(cx, cy, r) {
+    mgraphics.ellipse(cx - r, cy - r, r * 2, r * 2);
+}
+
+function text(str, x, y, size, color, align, font) {
+    var g = mgraphics;
+    g.select_font_face(font || "Arial Bold");
+    g.set_font_size(size);
+    var w = g.text_measure(str)[0];
+    setc(color);
+    g.move_to(align === "center" ? x - w / 2 : align === "right" ? x - w : x, y);
+    g.show_text(str);
+    return w;
+}
+
+function glow(cx, cy, r, color, strength) {
+    radial(cx, cy, 0, r, [[0, [color[0], color[1], color[2], 0.55 * strength]],
+        [0.45, [color[0], color[1], color[2], 0.22 * strength]], [1, [color[0], color[1], color[2], 0]]]);
+    circle(cx, cy, r);
+    mgraphics.fill();
+}
+
+function hit(id, x, y, w, h, arg) {
+    hits.push({id: id, x: x, y: y, w: w, h: h, arg: arg});
+}
+
+function led(cx, cy, r, color, on) {
+    if (on > 0) glow(cx, cy, r * 3.2, color, on);
+    radial(cx - r * 0.3, cy - r * 0.3, 0, r * 1.4, [[0, on > 0 ? mix(color, C.white, 0.55) : [0.22, 0.22, 0.24, 1]],
+        [1, on > 0 ? mix(color, [0, 0, 0, 1], 1 - on * 0.85) : [0.07, 0.07, 0.08, 1]]]);
+    circle(cx, cy, r);
+    mgraphics.fill();
+}
+
+// A rubber/plastic key with an optional lit colour. pressed shifts it down like a real cap.
+function key(x, y, w, h, label, opts) {
+    var g = mgraphics;
+    var press = opts.pressed ? 1 : 0;
+    setc([0, 0, 0, 0.55]);
+    roundRect(x, y + 1.5, w, h, 3);
+    g.fill();
+    y += press;
+    var lit = opts.lit || 0;
+    var base = opts.color || C.amber;
+    linear(x, y, x, y + h, [[0, mix(C.capTop, base, 0.85 * lit)], [1, mix(C.capBottom, base, 0.6 * lit)]]);
+    roundRect(x, y, w, h, 3);
+    g.fill();
+    setc([1, 1, 1, press ? 0.04 : 0.10]);
+    g.set_line_width(1);
+    g.move_to(x + 3, y + 0.8);
+    g.line_to(x + w - 3, y + 0.8);
+    g.stroke();
+    setc(opts.outline || [0, 0, 0, 0.6]);
+    g.set_line_width(opts.outline ? 1.2 : 0.8);
+    roundRect(x, y, w, h, 3);
+    g.stroke();
+    if (label) text(label, x + w / 2, y + h / 2 + 2.6, opts.size || 6.5, lit > 0.5 ? [0.08, 0.06, 0.05, 1] : C.engrave,
+        "center");
+}
+
+function pressed(id, now_) {
+    return now_ - (state.pressAt[id] || -1e9) < PRESS_MS;
+}
+
+// ================================================================== panel sections
+
+function drawShell() {
+    var g = mgraphics;
+    linear(0, 0, 0, VH, [[0, C.shellTop], [1, C.shellBottom]]);
+    roundRect(0.5, 0.5, VW - 1, VH - 1, 7);
+    g.fill();
+    setc(C.edge, 0.7);
+    g.set_line_width(1);
+    roundRect(0.5, 0.5, VW - 1, VH - 1, 7);
+    g.stroke();
+    setc([1, 1, 1, 0.06]);
+    g.move_to(8, 1.5);
+    g.line_to(VW - 8, 1.5);
+    g.stroke();
+    var screws = [[7, 7], [VW - 7, 7], [7, VH - 7], [VW - 7, VH - 7]];
+    for (var i = 0; i < screws.length; i++) {
+        radial(screws[i][0] - 1, screws[i][1] - 1, 0, 4, [[0, [0.45, 0.45, 0.48, 1]], [1, [0.14, 0.14, 0.15, 1]]]);
+        circle(screws[i][0], screws[i][1], 3);
+        g.fill();
+        setc([0, 0, 0, 0.7]);
+        g.move_to(screws[i][0] - 2, screws[i][1] + 1);
+        g.line_to(screws[i][0] + 2, screws[i][1] - 1);
+        g.stroke();
+    }
+    text("D-THING", 16, 20, 13, C.white, "left");
+    text("SERENDIPITY  ·  DFAM", 17, 29, 5.5, C.dim, "left");
+}
+
+function drawRun(t) {
+    var g = mgraphics;
+    var cx = 38, cy = 60, r = 19;
+    var lamp = lampState(transport);
+    var press = pressed("run", t) ? 1 : 0;
+    var beat = transport.songTime - Math.floor(transport.songTime);
+    var pulse = lamp.lamp === "red" ? 0.85 + 0.15 * Math.max(0, 1 - beat * 3) : 0;
+    if (lamp.lamp === "red") glow(cx, cy, r * 2.3, C.redGlow, pulse);
+    if (lamp.lamp === "ember") glow(cx, cy, r * 1.7, C.ember, 0.6 + 0.2 * Math.sin(t / 600));
+    radial(cx, cy - 2, r - 2, r + 4, [[0, [0.05, 0.05, 0.05, 1]], [1, [0.28, 0.28, 0.30, 1]]]);   // bezel
+    circle(cx, cy, r + 3);
+    g.fill();
+    var capR = r - 1 - press;
+    var lit = lamp.lamp === "red" ? [mix(C.red, C.white, 0.35), C.red, [0.45, 0.02, 0.0, 1]]
+        : lamp.lamp === "ember" ? [[0.55, 0.12, 0.08, 1], C.ember, [0.18, 0.02, 0.02, 1]]
+        : [[0.30, 0.30, 0.32, 1], [0.16, 0.16, 0.17, 1], [0.07, 0.07, 0.08, 1]];
+    radial(cx - 5, cy - 6 + press, 1, capR * 1.5, [[0, lit[0]], [0.55, lit[1]], [1, lit[2]]]);
+    circle(cx, cy + press, capR);
+    g.fill();
+    if (lamp.lamp === "pending") {
+        setc(C.amber, 0.5 + 0.5 * Math.sin(t / 70));
+        g.set_line_width(2);
+        circle(cx, cy, r + 1.5);
+        g.stroke();
+    }
+    text("RUN", cx, cy + 2.5 + press, 7, lamp.lamp === "red" ? [0.25, 0.02, 0.0, 1] : C.engrave, "center");
+    hit("run", cx - r - 3, cy - r - 3, (r + 3) * 2, (r + 3) * 2);
+    text("SHIFT: CONTINUE", cx, cy + r + 11, 4.8, C.dim, "center");
+
+    var word = transportWord();
+    var colour = lamp.lamp === "red" ? C.red : lamp.lamp === "ember" ? [0.85, 0.30, 0.22, 1] : C.engrave;
+    text(lamp.lamp === "pending" ? (transport.pending.cmd === "stop" ? "STOPPING" : "STARTING") : word, 66, 52, 9,
+        lamp.lamp === "pending" ? C.amber : colour, "left");
+    text(lamp.source === "commanded" ? "SENT TO LIVE · WAITING" : lamp.source === "observed"
+        ? "LIVE TRANSPORT · OBSERVED" : "NO TRANSPORT YET", 66, 61, 4.8, C.dim, "left");
+    var unitLine = state.source === 0 ? (transport.playing ? (transport.lastEvent === "continue"
+        ? "UNIT: CONTINUE (ASSUMED)" : "UNIT: RUNNING (ASSUMED)") : "UNIT: STOPPED (ASSUMED)")
+        : "UNIT RUN = ITS OWN BUTTON";
+    text(unitLine, 66, 70, 4.8, state.source === 0 ? C.warm : C.dim, "left");
+    if (transport.warning) text(transport.warning, 66, 79, 4.8, C.amber, "left");
+}
+
+function drawStatus(t) {
+    var y = 108;
+    text("MIDI TO", 14, y, 5, C.dim, "left");
+    var to = state.midiTo.text.replace(/^MIDI To:\s*/, "");
+    text(to.length > 34 ? to.slice(0, 33) + "…" : to, 44, y, 5.4, state.midiTo.ok ? C.green : C.amber, "left");
+    text("CHANNEL", 14, y + 10, 5, C.dim, "left");
+    text(state.channel + (state.channel > 7 ? "  (unit: OMNI only)" : "  (unit 1-7/OMNI)"), 44, y + 10, 5.4,
+        state.channel > 7 ? C.amber : C.white, "left");
+    text("CLOCK", 14, y + 20, 5, C.dim, "left");
+    text("Live MIDI Sync (Prefs, not readable)", 44, y + 20, 5, C.engrave, "left");
+    var beat = transport.songTime - Math.floor(transport.songTime);
+    var lights = [
+        ["IN", C.green, Math.max(0, 1 - (t - state.inAt) / FLASH_MS)],
+        ["OUT", C.amber, Math.max(0, 1 - (t - state.outAt) / FLASH_MS)],
+        ["CLK", C.red, transport.playing ? Math.max(0.15, 1 - beat * 4) : 0]
+    ];
+    for (var i = 0; i < lights.length; i++) {
+        led(18 + i * 40, y + 33, 2.6, lights[i][1], lights[i][2]);
+        text(lights[i][0], 24 + i * 40, y + 35, 5.2, C.engrave, "left");
+    }
+    text("LED = what left Live, never a reply", 14, y + 46, 4.6, C.dim, "left");
+}
+
+function drawLcd(t) {
+    var g = mgraphics;
+    var x = 158, y = 8, w = 290, h = 48;
+    setc([0, 0, 0, 0.8]);
+    roundRect(x - 3, y - 3, w + 6, h + 6, 4);
+    g.fill();
+    linear(x, y, x, y + h, [[0, C.lcdTop], [1, C.lcdBottom]]);
+    roundRect(x, y, w, h, 2);
+    g.fill();
+    glow(x + w * 0.35, y + h * 0.4, w * 0.5, [0.25, 0.5, 0.9, 1], 0.25);
+    var rows = lcdLines(lcdView());
+    var cw = 13.6, ch = 18, ox = x + 9, oy = y + 6;
+    for (var r = 0; r < 2; r++) {
+        for (var c = 0; c < LCD_COLS; c++) {
+            setc(C.lcdCell);
+            g.rectangle(ox + c * cw, oy + r * (ch + 1), cw - 1.6, ch);
+            g.fill();
+            var chr = rows[r].charAt(c);
+            if (chr !== " ") {
+                text(chr, ox + c * cw + (cw - 1.6) / 2, oy + r * (ch + 1) + 13.5, 13, [0.55, 0.8, 1, 0.25], "center",
+                    "Menlo Bold");
+                text(chr, ox + c * cw + (cw - 1.6) / 2, oy + r * (ch + 1) + 13, 13, C.lcdText, "center", "Menlo Bold");
+            }
+        }
+    }
+}
+
+function drawPageKeys(t) {
+    var x0 = 455, y0 = 8, w = 38, h = 14;
+    for (var i = 0; i < PAGES.length; i++) {
+        var col = i % 3, row = Math.floor(i / 3);
+        var x = x0 + col * (w + 3), y = y0 + row * (h + 4);
+        key(x, y, w, h, PAGE_LABELS[i], {lit: state.page === PAGES[i] ? 1 : 0, color: C.amber, size: 5.6,
+            pressed: pressed("page" + i, t)});
+        hit("page", x, y, w, h, i);
+    }
+    var sx = x0 + 2 * (w + 3), sy = y0 + h + 4;
+    key(sx, sy, w, h, program.seq ? "APP SEQ" : "UNIT SEQ", {lit: program.seq ? 1 : 0, color: C.green, size: 5.4,
+        pressed: pressed("seq", t)});
+    hit("seq", sx, sy, w, h);
+    text(program.seq ? "app sends step notes" : "unit runs its pattern", x0, y0 + 2 * (h + 4) + 4, 4.8, C.dim, "left");
+}
+
+function drawOrderStrip(t) {
+    var x = 158, y = 63, w = 416;
+    if (state.page !== "play") return drawEditorBar(t, x, y);
+    var conf = stepConfidence({seq: program.seq, source: state.source, state: transportState(transport)});
+    var colour = conf === "SENT" ? C.green : conf === "PREDICTED" ? C.amber : C.dim;
+    var bw = text(conf, x + w, y + 9, 5.6, colour, "right");
+    var order = shownOrder();
+    var cur = currentStep();
+    if (!order) {
+        var why = state.pattern === 5 ? "RANDOM: A NEW STEP EVERY BEAT — NOT PREDICTABLE"
+            : program.seq ? "" : state.pattern === 4 ? "UNIT'S SHUFFLE ORDER LIVES IN THE UNIT (NEW ON EACH PICK)"
+            : "UNIT PLAYS ITS SAVED CUSTOM ORDER (NOT READABLE)";
+        text(why, x, y + 9, 5.6, C.engrave, "left");
+        return;
+    }
+    var cell = Math.min(22, (w - bw - 14) / order.length);
+    for (var i = 0; i < order.length; i++) {
+        var cx = x + i * cell;
+        var on = cur.index === i && transport.playing;
+        if (on) glow(cx + cell / 2 - 1, y + 6, cell, C.red, cur.sure ? 0.8 : 0.45);
+        setc(on ? (cur.sure ? C.red : [0.75, 0.2, 0.15, 1]) : [0.20, 0.20, 0.22, 1]);
+        roundRect(cx, y, cell - 3, 12, 2);
+        mgraphics.fill();
+        text(String(order[i] + 1), cx + (cell - 3) / 2, y + 8.6, 6.4, on ? C.white : C.engrave, "center");
+    }
+}
+
+function drawEditorBar(t, x, y) {
+    var actions = state.page === "custom" ? [["UNDO", "undo"], ["CLEAR", "clear"], ["SAVE", "save"], ["RESTORE", "restore"]]
+        : state.page === "timing" ? [["SWING", "swing"], ["RESET STEP", "zero"], ["CLEAR", "clear"], ["SAVE", "save"],
+            ["RESTORE", "restore"]]
+        : state.page === "repeat" ? [["RESET STEP", "zero"], ["CLEAR", "clear"], ["SAVE", "save"], ["RESTORE", "restore"]]
+        : [["PPQN 24", "ppqn24"], ["PPQN 12", "ppqn12"], ["PPQN 6", "ppqn6"], ["CH -", "chdown"], ["CH +", "chup"],
+            ["RESEND CCs", "resend"]];
+    var kx = x;
+    for (var i = 0; i < actions.length; i++) {
+        var kw = actions[i][0].length * 4.2 + 12;
+        var lit = actions[i][1] === "swing" ? program.swing : actions[i][1] === "ppqn" + program.ppqn ? 1 : 0;
+        key(kx, y, kw, 13, actions[i][0], {lit: lit, color: C.amber, size: 5.4, pressed: pressed("act" + i, t)});
+        hit("action", kx, y, kw, 13, {name: actions[i][1], i: i});
+        kx += kw + 4;
+    }
+    kx += 4;
+    key(kx, y, 34, 13, "RETURN", {size: 5.4, pressed: pressed("return", t)});
+    hit("page", kx, y, 34, 13, 0);
+    text(state.page === "setup" ? "PPQN + CHANNEL: copy the unit's own settings" : "edits the APP sequencer — "
+        + "the unit's menu can't be reached over MIDI", kx + 40, y + 9, 4.6, C.dim, "left");
+}
+
+function stepInPattern(s) {
+    if (state.pattern === CUSTOM_PATTERN && program.seq) return program.custom.indexOf(s) >= 0;
+    return s < state.length;
+}
+
+function drawSteps(t) {
+    var g = mgraphics;
+    var cur = currentStep();
+    for (var s = 0; s < STEP_COUNT; s++) {
+        var x = STEP_X + s * STEP_W, bx = x + 5, by = STEP_Y + 7, bw = STEP_W - 10, bh = 32;
+        var flash = Math.max(0, 1 - (t - state.flashAt[s]) / FLASH_MS);
+        var playing = cur.step === s;
+        var heat = playing ? (cur.sure ? 1 : 0.62) : flash;
+        var sel = state.page !== "play" && state.page !== "setup" && state.sel === s;
+        led(x + STEP_W / 2, STEP_Y + 1, 2.6, C.red, heat > 0 ? heat : stepInPattern(s) ? 0.12 : 0);
+        if (heat > 0) glow(bx + bw / 2, by + bh / 2, bw * 0.95, C.redGlow, heat * 0.7);
+        var color = heat > 0 ? C.red : C.warm;
+        var lit = heat > 0 ? heat : stepInPattern(s) ? 0.16 : 0;
+        key(bx, by, bw, bh, "", {lit: lit, color: color, pressed: pressed("step" + s, t),
+            outline: sel ? C.amber : null});
+        var press = pressed("step" + s, t) ? 1 : 0;
+        text(String(s + 1), bx + bw / 2, by + 15 + press, 10, heat > 0.5 ? C.white : C.engrave, "center");
+        text(STEP_NOTE_NAMES[s], bx + bw / 2, by + 25 + press, 5.6, heat > 0.5 ? C.white : C.dim, "center");
+        if (program.repeat[s] > 1) {
+            setc(C.violet);
+            roundRect(bx + bw - 11, by - 4, 14, 9, 4);
+            g.fill();
+            text("×" + program.repeat[s], bx + bw - 4, by + 3, 5.4, [0.1, 0.05, 0.2, 1], "center");
+        }
+        if (playing && program.seq && state.repeatRun > 1) {
+            text("REP " + state.repeatRun, bx + bw / 2, by - 5, 4.8, C.violet, "center");
+        }
+        hit("step", bx, by, bw, bh, s);
+        drawUnderStep(s, x, STEP_Y + 43, STEP_W);
+    }
+}
+
+// The editor lane under each step: microtiming marker, repeat pips, or the step's note.
+function drawUnderStep(s, x, y, w) {
+    var g = mgraphics;
+    var cx = x + w / 2;
+    var page = state.page;
+    if (page === "timing" || page === "play") {
+        var half = (w - 14) / 2;
+        var swingShift = program.swing && s % 2 === 1 ? MICRO_UNITS * SWING_BEATS : 0;
+        var lane = page === "timing" ? 12 : 5;
+        setc([0, 0, 0, 0.45]);
+        roundRect(cx - half - 2, y, half * 2 + 4, lane, 2);
+        g.fill();
+        setc(C.dim);
+        g.rectangle(cx - 0.5, y + 1, 1, lane - 2);
+        g.fill();
+        var m = program.micro[s];
+        var colour = m > 0 ? C.amber : m < 0 ? C.cyan : C.engrave;
+        if (swingShift && page === "timing") {
+            setc(C.violet, 0.35);
+            var sw = half * Math.min(1, swingShift / MICRO_MAX);
+            g.rectangle(cx, y + lane - 4, sw, 3);
+            g.fill();
+        }
+        if (m !== 0) {
+            setc(colour, 0.55);
+            g.rectangle(Math.min(cx, cx + half * m / MICRO_MAX), y + 2, Math.abs(half * m / MICRO_MAX), lane - 4);
+            g.fill();
+        }
+        setc(colour);
+        g.rectangle(cx + half * m / MICRO_MAX - 1.5, y + 1, 3, lane - 2);
+        g.fill();
+        if (page === "timing") {
+            text(signed(m), cx, y + lane + 8, 6, colour, "center");
+            hit("micro", cx - half - 2, y, half * 2 + 4, lane + 12, s);
+        }
+    }
+    if (page === "repeat") {
+        for (var k = 0; k < REPEAT_MAX; k++) {
+            var px = cx - 17.5 + k * 5;
+            setc(k < program.repeat[s] ? C.violet : [0.2, 0.2, 0.22, 1]);
+            roundRect(px, y + 2, 4, 9, 1.5);
+            g.fill();
+        }
+        text("×" + program.repeat[s], cx, y + 20, 6, C.violet, "center");
+        hit("repeat", cx - 20, y, 40, 22, s);
+    }
+    if (page === "custom") {
+        var uses = program.custom.filter(function (v) { return v === s; }).length;
+        text(uses ? "×" + uses + " in order" : "—", cx, y + 9, 5.4, uses ? C.cyan : C.dim, "center");
+    }
+    if (page === "setup") {
+        var pitch = STEP_PITCHES[s];
+        text("note " + noteInfo(pitch).name + " (" + pitch + ")", cx, y + 9, 5, C.dim, "center");
+    }
+}
+
+function drawSourceSwitch(t) {
+    var g = mgraphics;
+    var x = 592, y = 10, w = 176;
+    text("CLOCK SWITCH  (set to match the unit)", x, y + 4, 4.8, C.dim, "left");
+    for (var i = 0; i < SOURCES.length; i++) {
+        var px = x + 14 + i * SWITCH_STEP;
+        led(px - 7, y + 15, 2.2, i === 0 ? C.green : C.amber, state.source === i ? 1 : 0);
+        text(["MIDI CLOCK", "EXTERNAL", "INTERNAL"][i], px, y + 17, 5.6, state.source === i ? C.white : C.engrave,
+            "left");
+        hit("source", px - 12, y + 8, 56, 14, i);
+    }
+    setc([0, 0, 0, 0.6]);
+    roundRect(x + 4, y + 24, w - 8, 6, 3);
+    g.fill();
+    var lever = x + 14 + state.source * SWITCH_STEP + 14;
+    linear(lever - 8, 0, lever + 8, 0, [[0, [0.55, 0.55, 0.58, 1]], [1, [0.25, 0.25, 0.27, 1]]]);
+    roundRect(lever - 8, y + 22, 16, 10, 2);
+    g.fill();
+}
+
+function knobAngle(i, count) {
+    return (0.75 + 1.5 * i / (count - 1)) * Math.PI;   // 7:30 -> 4:30 o'clock
+}
+
+function drawKnob(k, value, t) {
+    var g = mgraphics;
+    var cx = k.cx, cy = KNOB_Y;
+    var ccOff = state.source !== 0;
+    var ignored = k.id === "length" && state.pattern === CUSTOM_PATTERN && !program.seq;
+    text(k.label, cx, cy - 33, 5.8, C.engrave, "center");
+    text("CC" + k.cc + (ccOff ? " OFF" : ""), cx, cy - 26.5, 4.6, ccOff ? C.amber : C.dim, "center");
+    for (var i = 0; i < k.count; i++) {
+        var a = knobAngle(i, k.count);
+        var px = cx + Math.cos(a) * (KNOB_R + 5), py = cy + Math.sin(a) * (KNOB_R + 5);
+        if (i === value) glow(px, py, 5, k.color, 0.9);
+        setc(i === value ? k.color : [0.32, 0.32, 0.35, 1]);
+        circle(px, py, i === value ? 1.8 : 1.1);
+        g.fill();
+    }
+    setc([0, 0, 0, 0.6]);
+    circle(cx, cy + 1.5, KNOB_R);
+    g.fill();
+    radial(cx - 4, cy - 5, 1, KNOB_R * 1.4, [[0, [0.36, 0.36, 0.38, 1]], [0.6, [0.17, 0.17, 0.18, 1]],
+        [1, [0.08, 0.08, 0.09, 1]]]);
+    circle(cx, cy, KNOB_R);
+    g.fill();
+    setc([1, 1, 1, 0.07]);
+    g.set_line_width(1);
+    circle(cx, cy, KNOB_R - 3);
+    g.stroke();
+    var a0 = knobAngle(value, k.count);
+    setc(ignored ? C.dim : k.color);
+    g.set_line_width(2);
+    g.set_line_cap("round");
+    g.move_to(cx + Math.cos(a0) * 4, cy + Math.sin(a0) * 4);
+    g.line_to(cx + Math.cos(a0) * (KNOB_R - 3), cy + Math.sin(a0) * (KNOB_R - 3));
+    g.stroke();
+    var label = k.id === "length" ? (ignored ? "CUSTOM" : String(value + 1)) : k.id === "pattern" ? PATTERN_SHORT[value]
+        : CLOCK_LABELS[value];
+    text(label, cx, cy + KNOB_R + 13, 7, ignored ? C.dim : k.color, "center");
+    hit("knob", cx - KNOB_R - 6, cy - KNOB_R - 6, KNOB_R * 2 + 12, KNOB_R * 2 + 20, k);
+}
+
+function drawClockInfo(t) {
+    var x = 592, y = 128;
+    var src = state.source;
+    var bpm = src === 0 ? formatTempo(state.tempo) : "—";
+    text(bpm, x, y + 12, 15, src === 0 ? C.white : C.dim, "left", "Menlo Bold");
+    text(src === 0 ? "BPM (Live)" : src === 1 ? "TRIGGER IN" : "TEMPO KNOB", x + 52, y + 4, 5.2, C.engrave, "left");
+    var rate = src === 0 ? formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn)) + " steps/min" : "";
+    text(src === 0 ? CLOCK_LABELS[state.clock] + "  →  " + rate : "unit clock: not visible over MIDI", x + 52, y + 12,
+        5.2, src === 0 ? C.violet : C.dim, "left");
+    text("unit PPQN " + program.ppqn + " (SETUP)  ·  Live sends 24", x, y + 26, 4.8, C.dim, "left");
+}
+
+// ================================================================== paint
+
+function paint() {
+    var g = mgraphics;
+    var t = now();
+    var size = g.size;
+    view.scale = Math.min(size[0] / VW, size[1] / VH);
+    view.ox = (size[0] - VW * view.scale) / 2;
+    view.oy = (size[1] - VH * view.scale) / 2;
+    hits = [];
+    g.save();
+    g.translate(view.ox, view.oy);
+    g.scale(view.scale, view.scale);
+    drawShell();
+    drawRun(t);
+    drawStatus(t);
+    drawLcd(t);
+    drawPageKeys(t);
+    drawOrderStrip(t);
+    drawSteps(t);
+    drawSourceSwitch(t);
+    for (var i = 0; i < KNOBS.length; i++) drawKnob(KNOBS[i], knobValue(KNOBS[i]), t);
+    drawClockInfo(t);
+    g.restore();
+}
+
+// ================================================================== input
+
+function findHit(x, y) {
+    var vx = (x - view.ox) / view.scale, vy = (y - view.oy) / view.scale;
+    for (var i = hits.length - 1; i >= 0; i--) {
+        var h = hits[i];
+        if (vx >= h.x && vx <= h.x + h.w && vy >= h.y && vy <= h.y + h.h) return {hit: h, x: vx, y: vy};
+    }
+    return null;
+}
+
+function knobValue(k) {
+    return k.id === "length" ? state.length - 1 : state[k.id];
+}
+
+function setKnob(k, value) {
+    value = clamp(value, 0, k.count - 1);
+    if (value !== knobValue(k)) send(k.id, value);
+}
+
+function pressRun(shift) {
+    if (!song) return;
+    var cmd = transport.playing ? "stop" : shift ? "continue" : "start";
+    commandTransport(transport, cmd, now());
+    song.call(cmd === "stop" ? "stop_playing" : cmd === "continue" ? "continue_playing" : "start_playing");
+}
+
+function pressStep(s) {
+    if (state.page === "custom") {
+        customAppend(program, s);
+        programChanged();
+    } else if (state.page === "timing" || state.page === "repeat") {
+        state.sel = s;
+        if (state.page === "repeat") {
+            setRepeat(program, s, program.repeat[s] % REPEAT_MAX + 1);
+            programChanged();
+        }
+    } else {
+        send("note", STEP_PITCHES[s]);
+    }
+}
+
+function runAction(name) {
+    var kind = EDIT_PAGE_KIND[state.page];
+    if (name === "undo") customBackspace(program);
+    else if (name === "swing") program.swing = program.swing ? 0 : 1;
+    else if (name === "zero" && state.page === "timing") setMicro(program, state.sel, 0);
+    else if (name === "zero") setRepeat(program, state.sel, 1);
+    else if (name === "clear" || name === "save" || name === "restore") {
+        editAction(program, kind, name);
+        flashMessage((name === "save" ? "SAVED " : name === "restore" ? "RESTORED " : "CLEARED ") + kind.toUpperCase());
+    } else if (name.indexOf("ppqn") === 0) program.ppqn = Number(name.slice(4));
+    else if (name === "chdown" || name === "chup") {
+        send("channel", clamp(state.channel + (name === "chup" ? 1 : -1), 1, 16));
+        return;
+    } else if (name === "resend") {
+        send("resend");
+        return;
+    }
+    programChanged();
+}
+
+function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
+    var found = findHit(x, y);
+    drag = null;
+    if (!found) return;
+    var h = found.hit, t = now();
+    if (h.id === "run") {
+        state.pressAt.run = t;
+        pressRun(shift || option);
+    } else if (h.id === "step") {
+        state.pressAt["step" + h.arg] = t;
+        if (state.page === "timing") drag = {id: "micro", step: h.arg, x: x, start: program.micro[h.arg]};
+        if (option && state.page === "timing") setMicro(program, h.arg, 0);
+        pressStep(h.arg);
+    } else if (h.id === "micro") {
+        state.sel = h.arg;
+        drag = {id: "micro", step: h.arg, x: x, start: program.micro[h.arg]};
+    } else if (h.id === "repeat") {
+        state.sel = h.arg;
+        setRepeat(program, h.arg, Math.floor((found.x - (STEP_X + h.arg * STEP_W + STEP_W / 2 - 17.5)) / 5) + 1);
+        programChanged();
+    } else if (h.id === "knob") {
+        drag = {id: "knob", knob: h.arg, y: y, start: knobValue(h.arg)};
+    } else if (h.id === "page") {
+        state.pressAt["page" + h.arg] = t;
+        state.pressAt["return"] = t;
+        state.page = PAGES[h.arg];
+    } else if (h.id === "seq") {
+        state.pressAt.seq = t;
+        program.seq = program.seq ? 0 : 1;
+        programChanged();
+        afterSetting();
+    } else if (h.id === "source") {
+        send("source", h.arg);
+    } else if (h.id === "action") {
+        state.pressAt["act" + h.arg.i] = t;
+        runAction(h.arg.name);
+    }
+    mgraphics.redraw();
+}
+onclick.local = 1;
+
+function ondrag(x, y, button, cmd, shift, capslock, option, ctrl) {
+    if (!drag) return;
+    if (!button) {
+        if (drag.id === "micro") programChanged();
+        drag = null;
+        return;
+    }
+    if (drag.id === "knob") {
+        setKnob(drag.knob, drag.start + Math.round((drag.y - y) / (KNOB_DRAG_PX * view.scale)));
+    } else if (drag.id === "micro") {
+        setMicro(program, drag.step, drag.start + Math.round((x - drag.x) / view.scale * (shift ? 0.25 : 1)));
+        state.sel = drag.step;
+    }
+    mgraphics.redraw();
+}
+ondrag.local = 1;
+
+function ondblclick(x, y, button, cmd, shift, capslock, option, ctrl) {
+    var found = findHit(x, y);
+    if (!found) return;
+    var h = found.hit;
+    if ((h.id === "micro" || h.id === "step") && state.page === "timing") setMicro(program, h.arg, 0);
+    else if ((h.id === "repeat" || h.id === "step") && state.page === "repeat") setRepeat(program, h.arg, 1);
+    else return;
+    programChanged();
+    mgraphics.redraw();
+}
+ondblclick.local = 1;
+
+function onwheel(x, y, wheelX, wheelY, cmd, shift, capslock, option, ctrl) {
+    var found = findHit(x, y);
+    if (!found || wheelY === 0) return;
+    var h = found.hit, dir = wheelY > 0 ? 1 : -1;
+    if (h.id === "knob") setKnob(h.arg, knobValue(h.arg) + dir);
+    else if (h.id === "micro" || (h.id === "step" && state.page === "timing")) {
+        setMicro(program, h.arg, program.micro[h.arg] + dir * (shift ? 5 : 1));
+        state.sel = h.arg;
+        programChanged();
+    } else if (h.id === "repeat" || (h.id === "step" && state.page === "repeat")) {
+        setRepeat(program, h.arg, program.repeat[h.arg] + dir);
+        state.sel = h.arg;
+        programChanged();
+    } else if (h.id === "source") send("source", clamp(state.source - dir, 0, 2));
+    mgraphics.redraw();
+}
+onwheel.local = 1;
+
+function onresize() {
+    mgraphics.redraw();
+}
+onresize.local = 1;
