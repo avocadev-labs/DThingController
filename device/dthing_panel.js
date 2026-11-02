@@ -534,7 +534,7 @@ var FRAME_MS = 33;
 var PRESS_MS = 140;
 var FLASH_MS = 220;
 var MESSAGE_MS = 1600;
-var FONT_BUMP = 2;      // every label two points above its design size, for legibility at Live's device height
+var FONT_BUMP = 3;      // every label three points above its design size, for legibility at Live's device height
 var TRANSPORT_W = 80;   // transport text column, up to the LCD
 var STATUS_LABEL_W = 25; // MIDI TO / CHANNEL / CLOCK labels, up to their values
 var STATUS_VALUE_W = 118;
@@ -553,6 +553,8 @@ var C = {
     lcdText: [0.94, 0.97, 1.0, 1], lcdCell: [0.45, 0.60, 1.0, 0.30], lcdBezel: [0.58, 0.60, 0.64, 1], capTop: [0.25, 0.25, 0.27, 1],
     capBottom: [0.12, 0.12, 0.13, 1], warm: [1.0, 0.78, 0.45, 1]
 };
+var KNOB_LABEL_W = 56;  // knobs sit 62 apart
+var PANEL_RIGHT = 176;  // width of the right-hand column from its left edge
 var SWITCH_STEP = 58;   // spacing of the CLOCK SWITCH positions
 var KNOBS = [   // row = CC16/17/18, the parameter each knob drives
     {id: "length", cc: 16, label: "LENGTH", color: C.red, cx: 618, count: 8},
@@ -1190,7 +1192,7 @@ function drawSourceSwitch(t) {
         var px = x + 14 + i * SWITCH_STEP;
         led(px - 7, y + 15, 2.2, i === 0 ? C.green : C.amber, state.source === i ? 1 : 0);
         text(["MIDI CLOCK", "EXTERNAL", "INTERNAL"][i], px, y + 17, 5.6, state.source === i ? C.white : C.engrave,
-            "left");
+            "left", null, SWITCH_STEP - 14);
         hit("source", px - 12, y + 8, 56, 14, i);
     }
     setc([0, 0, 0, 0.6]);
@@ -1211,8 +1213,8 @@ function drawKnob(k, value, t) {
     var cx = k.cx, cy = KNOB_Y;
     var ccOff = state.source !== 0;
     var ignored = k.id === "length" && state.pattern === CUSTOM_PATTERN && !program.seq;
-    text(k.label, cx, cy - 33, 5.8, C.engrave, "center");
-    text("CC" + k.cc + (ccOff ? " OFF" : ""), cx, cy - 26.5, 4.6, ccOff ? C.amber : C.dim, "center");
+    text(k.label, cx, cy - 31, 5.8, C.engrave, "center", null, KNOB_LABEL_W);
+    text("CC" + k.cc + (ccOff ? " OFF" : ""), cx, cy - 23.5, 4.6, ccOff ? C.amber : C.dim, "center");
     for (var i = 0; i < k.count; i++) {
         var a = knobAngle(i, k.count);
         var px = cx + Math.cos(a) * (KNOB_R + 5), py = cy + Math.sin(a) * (KNOB_R + 5);
@@ -1249,11 +1251,12 @@ function drawClockInfo(t) {
     var x = 592, y = 128;
     var src = state.source;
     var bpm = src === 0 ? formatTempo(state.tempo) : "\u2014";
-    text(bpm, x, y + 12, 15, src === 0 ? C.white : C.dim, "left", "Menlo Bold");
-    text(src === 0 ? "BPM (Live)" : src === 1 ? "TRIGGER IN" : "TEMPO KNOB", x + 52, y + 4, 5.2, C.engrave, "left");
+    var bx = x + text(bpm, x, y + 12, 15, src === 0 ? C.white : C.dim, "left", "Menlo Bold") + 5;   // labels follow the number
+    var bw = x + PANEL_RIGHT - bx;
+    text(src === 0 ? "BPM (Live)" : src === 1 ? "TRIGGER IN" : "TEMPO KNOB", bx, y + 4, 5.2, C.engrave, "left", null, bw);
     var rate = src === 0 ? formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn)) + " steps/min" : "";
-    text(src === 0 ? CLOCK_LABELS[state.clock] + "  \u2192  " + rate : "unit clock: not visible over MIDI", x + 52, y + 12,
-        5.2, src === 0 ? C.violet : C.dim, "left");
+    text(src === 0 ? CLOCK_LABELS[state.clock] + "  \u2192  " + rate : "unit clock: not visible over MIDI", bx, y + 12,
+        5.2, src === 0 ? C.violet : C.dim, "left", null, bw);
     text("unit PPQN " + program.ppqn + " (SETUP)  \xb7  Live sends 24", x, y + 26, 4.8, C.dim, "left");
 }
 
