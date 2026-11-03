@@ -933,7 +933,8 @@ function drawKnob(k, value, t) {
     var label = k.id === "length" ? (ignored ? "CUSTOM" : String(value + 1)) : k.id === "pattern" ? PATTERN_SHORT[value]
         : CLOCK_LABELS[value];
     text(label, cx, cy + KNOB_R + 14, 7, ignored ? C.dim : k.color, "center", null, KNOB_LABEL_W + 8);
-    hit("knob", cx - KNOB_R - 6, cy - KNOB_R - 6, KNOB_R * 2 + 12, KNOB_R * 2 + 20, k);
+    // Tall enough to take the CC tag above and the value below, so the wheel works on the readout too.
+    hit("knob", cx - KNOB_R - 6, cy - KNOB_R - 12, KNOB_R * 2 + 12, KNOB_R * 2 + 32, k);
 }
 
 function drawClockInfo(t) {
@@ -941,6 +942,7 @@ function drawClockInfo(t) {
     if (state.source === 0) {
         var rate = formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn));
         text("CLOCK " + CLOCK_LABELS[state.clock] + " → " + rate + " steps/min", x, y, 5.5, C.violet, "left", null, w);
+        hit("knob", x, y - 8, w, 11, KNOBS[2]);   // wheel / drag here works the CLOCK knob
     } else {
         text("UNIT CLOCK: " + (state.source === 1 ? "TRIGGER IN" : "TEMPO KNOB"), x, y, 5.5, C.engrave, "left", null, w);
     }
