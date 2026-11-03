@@ -15,7 +15,9 @@ var CLOCK_FACTORS = [[1, 4], [1, 3], [1, 2], [1, 1], [2, 1], [3, 1], [4, 1]]; //
 var CLOCK_LABELS = ["÷4", "÷3", "÷2", "×1", "×2", "×3", "×4"];
 var CLOCK_LCD = ["/4", "/3", "/2", "x1", "x2", "x3", "x4"];
 var CLOCK_NORMAL = 3;
-var SOURCES = ["MIDI", "EXT", "INT"];                         // the unit's Clock switch; same order as the SWITCH tab
+var SOURCES = ["MIDI", "EXT", "INT", "BOP"];                  // operating mode; same order as the SWITCH tab (saved index)
+var BOP_SOURCE = 3;                                           // BopPad plays the unit (AVO BOP engine); unit switch on MIDI
+var SWITCH_ORDER = [1, 0, 2, 3];                              // panel order: EXTERNAL | MIDI | INTERNAL | BOP
 var PPQN_OPTIONS = [24, 12, 6];                               // the unit's System Configuration choices
 var LIVE_PPQN = 24;                                           // Live's MIDI Sync always sends 24 clocks per beat
 var CC_NUMBERS = [16, 17, 18];                                // length, pattern type, clock multiplier
@@ -503,8 +505,8 @@ function lcdLines(v) {
         row2 = lcdRow(v.channel > 7 ? "CH 8-16: UNIT = OMNI" : "MATCH THE UNIT'S MENU");
     } else {
         row1 = lcdRow(PATTERN_NAMES[v.pattern], v.pattern === CUSTOM_PATTERN ? "C" : String(v.length));
-        if (v.source === 0) {
-            row2 = lcdRow("MIDI " + formatTempo(v.tempo) + star + " " + CLOCK_LCD[v.factor], STATE_WORDS[v.state]);
+        if (isMidiClock(v.source)) {
+            row2 = lcdRow((v.source === BOP_SOURCE ? "BOP  " : "MIDI ") + formatTempo(v.tempo) + star + " " + CLOCK_LCD[v.factor], STATE_WORDS[v.state]);
         } else {
             row2 = lcdRow(v.source === 1 ? "EXT  TRIGGER IN" : "INT  TEMPO KNOB", p.seq ? "APP" : "UNIT");
         }
@@ -538,7 +540,7 @@ function liveTone(t) {
  * @return {word, tone (PERF_STYLE key)}; always assumed
  */
 function unitState(t, source) {
-    if (source !== 0) return {word: "OWN CLOCK", tone: "off"};
+    if (!isMidiClock(source)) return {word: "OWN CLOCK", tone: "off"};
     var s = transportState(t);
     if (s === "playing") return {word: t.lastEvent === "continue" ? "CONTINUED" : "RUNNING", tone: "playing"};
     if (s === "paused") return {word: "STOPPED", tone: "paused"};
@@ -604,12 +606,32 @@ function connectionStatus(ports, route) {
 /**
  * How trustworthy the lit step is, shown next to the order strip.
  * @param v  {seq, source, state}
- * @return "SENT" | "PREDICTED" | "UNIT CLOCK" | "READY"
+ * @return "SENT" | "PREDICTED" | "UNIT CLOCK" | "READY" | "BOPPAD"
  */
 function stepConfidence(v) {
+    if (v.source === BOP_SOURCE) return "BOPPAD";
     if (v.seq) return v.state === "playing" ? "SENT" : "READY";
     if (v.source !== 0) return "UNIT CLOCK";
     return v.state === "playing" ? "PREDICTED" : "READY";
+}
+
+/**
+ * Whether the unit is assumed to take MIDI Clock, Start/Stop and the CCs: MIDI, and BOP (its CC destinations only act
+ * with the unit's switch on MIDI, so BOP assumes it there).
+ * @param source  the operating mode (SOURCES index)
+ */
+function isMidiClock(source) {
+    return source === 0 || source === BOP_SOURCE;
+}
+
+/**
+ * Whether the APP sequencer plays. In BOP the BopPad picks the steps, so the sequencer is silenced (its setting kept)
+ * and no second stream of step notes reaches the unit.
+ * @param program  the program (seq = APP SEQ on)
+ * @param source   the operating mode
+ */
+function appSeqActive(program, source) {
+    return !!program.seq && source !== BOP_SOURCE;
 }
 
 if (typeof module !== "undefined") {
@@ -626,6 +648,7 @@ if (typeof module !== "undefined") {
         transportState: transportState, lampState: lampState, predictedSlot: predictedSlot, noteInfo: noteInfo,
         lcdLines: lcdLines, PERF_STYLE: PERF_STYLE, liveTone: liveTone, unitState: unitState, barBeat: barBeat,
         elideText: elideText, stepConfidence: stepConfidence, connectionStatus: connectionStatus, unitOrder: unitOrder,
-        lengthSteps: lengthSteps
+        lengthSteps: lengthSteps, BOP_SOURCE: BOP_SOURCE, SWITCH_ORDER: SWITCH_ORDER, isMidiClock: isMidiClock,
+        appSeqActive: appSeqActive
     };
 }

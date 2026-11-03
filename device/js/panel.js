@@ -8,6 +8,8 @@
 //   engine <message…>                             -> the APP sequencer
 //   perfview <0|1> / perfwin open|close           -> the stored PERF VIEW parameter / [pcontrol] for the PERF window
 //   perf prepare | perf state <json>              -> the PERF window (float flags before opening; what it shows)
+//   bopeditor                                     -> the BOP host: open the AVO BOP editor window
+// BOP inputs: "bopsay <words>" (the BOP host's notes, shown on the LCD).
 // Connection inputs: "ports clear|append <name>|done" ([midiinfo], polled) and "routename <name>" (dthing_route.js).
 // Drawing: only on change. A frame task polls Live's song position (fast while playing, slow when idle) and repaints
 // only when what is shown changed or something is animating; the static shell is cached as a 2x image.
@@ -61,7 +63,8 @@ var LCD_X = 178, LCD_Y = 8, LCD_W = 290, LCD_H = 48;
 var PAGE_X = 478, PAGE_Y = 6, PAGE_W = 48, PAGE_H = 16, PAGE_GAP = 4;
 var ORDER_X = 178, ORDER_Y = 63, ORDER_W = 416, EDIT_KEY_H = 16;
 var STEP_X = 180, STEP_W = 52, STEP_Y = 92;
-var SWITCH_X = 636, SWITCH_Y = 8, SWITCH_W = 150, SWITCH_STEP = 50;
+var SWITCH_X = 636, SWITCH_Y = 8, SWITCH_W = 150, SWITCH_STEP = 36;   // four positions: EXT MIDI INT BOP
+var BOP_KEY_X = 700, BOP_KEY_W = 86, BOP_KEY_H = 11;                   // OPEN BOP EDITOR, on the heading row
 var KNOB_Y = 84, KNOB_R = 15, KNOB_LABEL_W = 50;   // knobs sit 50 apart
 var CLOCK_INFO_X = 612, CLOCK_INFO_W = 174;
 var STRIP_X = 796, STRIP_W = 156, SYNC_KEY_H = 18;
@@ -70,7 +73,8 @@ var KNOBS = [   // row = CC16/17/18, the parameter each knob drives
     {id: "pattern", cc: 17, label: "PATTERN", color: C.red, cx: 712, count: 7},
     {id: "clock", cc: 18, label: "CLOCK", color: C.red, cx: 762, count: 7}
 ];
-var SWITCH_LABELS = ["MIDI", "EXT", "INT"];   // the unit's Clock switch: MIDI clock / external trigger / internal
+// by mode index (model.js SOURCES): MIDI clock / external trigger / internal / BopPad; drawn in SWITCH_ORDER
+var SWITCH_LABELS = ["MIDI", "EXT", "INT", "BOP"];
 var PAGES = ["play", "custom", "timing", "repeat", "setup"];
 var PAGE_LABELS = ["PLAY", "CUSTOM", "TIMING", "REPEAT", "SETUP"];
 var EDIT_PAGE_KIND = {custom: "custom", timing: "micro", repeat: "repeat"};
@@ -288,13 +292,14 @@ function perfState() {
     var steps = [];
     for (var s = 0; s < STEP_COUNT; s++) steps.push(stepInPattern(s) ? 1 : 0);
     return {
-        bpm: state.source === 0 ? formatTempo(state.tempo) : "", link: program.link, live: liveTone(transport),
+        bpm: isMidiClock(state.source) ? formatTempo(state.tempo) : "", link: program.link, live: liveTone(transport),
         word: liveWord(), pattern: PATTERN_NAMES[state.pattern],
         length: state.pattern === CUSTOM_PATTERN && !program.seq ? "C" : state.length,
         clock: CLOCK_LABELS[state.clock], source: SOURCES[state.source],
         bar: transport.known ? barBeat(transport.songTime, state.sigNum, state.sigDen) : "-.-",
         unit: unit.word, unitTone: unit.tone, steps: steps, step: cur.step, sure: cur.sure ? 1 : 0,
-        conf: stepConfidence({seq: program.seq, source: state.source, state: transportState(transport)}),
+        conf: stepConfidence({seq: appSeqActive(program, state.source), source: state.source,
+            state: transportState(transport)}),
         seq: program.seq, swing: program.swing, offline: conn.known && !conn.ok ? conn.reason : ""
     };
 }
@@ -343,9 +348,12 @@ function sentmsg(status, d1, d2) {
     wake();
 }
 
-// Notes and CCs arriving from clips/keyboards on this track (they pass through to the unit unchanged).
+// Notes and CCs arriving from clips/keyboards on this track (they pass through to the unit unchanged). In BOP they are
+// the BopPad's own messages and don't reach the unit: only the IN light; what the BOP map sends shows via sentmsg.
 function notein(pitch, velocity) {
-    state.inAt = state.outAt = now();
+    state.inAt = now();
+    if (state.source === BOP_SOURCE) return wake();
+    state.outAt = state.inAt;
     if (velocity > 0) {
         var info = lightNote(pitch);
         flashMessage("IN " + info.name + (info.step >= 0 ? " > STEP " + (info.step + 1) : " > NEXT?"));  // docs vs fw 1.9: CAPABILITIES
@@ -354,8 +362,10 @@ function notein(pitch, velocity) {
 }
 
 function ccin(number, value) {
-    state.inAt = state.outAt = now();
+    state.inAt = now();
     wake();
+    if (state.source === BOP_SOURCE) return;
+    state.outAt = state.inAt;
     var row = CC_NUMBERS.indexOf(number);
     if (row < 0) return;
     var option = optionForCc(row, value);
@@ -418,6 +428,12 @@ function setvalueof() {
     mgraphics.redraw();
 }
 
+/** A short note from the BOP map (refused import, fixed fields, export done) on the LCD's message row. */
+function bopsay() {
+    flashMessage(arrayfromargs(arguments).join(" "));
+    wake();
+}
+
 function anything() {
 }
 
@@ -431,7 +447,9 @@ function liveWord() {
 
 // The lit step and how sure we are of it.
 function currentStep() {
-    if (program.seq || state.source !== 0) {
+    // BOP: the step the BopPad last sent, whether or not Live plays
+    if (state.source === BOP_SOURCE) return state.lastStep >= 0 ? {step: state.lastStep, sure: true} : {step: -1};
+    if (appSeqActive(program, state.source) || state.source !== 0) {
         return state.lastStep >= 0 && transport.playing ? {step: state.lastStep, sure: true} : {step: -1};
     }
     var order = unitOrder(state.pattern, state.length);
@@ -441,7 +459,7 @@ function currentStep() {
 }
 
 function shownOrder() {
-    if (program.seq) return patternOrder(state.pattern, state.length, program);
+    if (appSeqActive(program, state.source)) return patternOrder(state.pattern, state.length, program);
     return unitOrder(state.pattern, state.length);
 }
 
@@ -529,7 +547,6 @@ function drawShell() {
     setc(C.lcdBezel);
     roundRect(LCD_X - 4, LCD_Y - 4, LCD_W + 8, LCD_H + 8, 3);
     g.fill();
-    text("CLOCK SWITCH · match the unit", SWITCH_X, SWITCH_Y + 6, 5.5, C.dim, "left", null, SWITCH_W);
     for (i = 0; i < KNOBS.length; i++) {
         text(KNOBS[i].label, KNOBS[i].cx, KNOB_Y - 31, 5.8, C.engrave, "center", null, KNOB_LABEL_W);
     }
@@ -658,6 +675,7 @@ function drawPageKeys(t) {
         pressed: pressed("seq", t)});
     hit("seq", sx, sy, w, h);
     var hint = state.page === "setup" ? "copy the unit's own settings" : state.page !== "play" ? "edits the APP sequencer"
+        : state.source === BOP_SOURCE ? (program.seq ? "BopPad plays · APP SEQ paused" : "BopPad plays the steps")
         : program.seq ? "app sends step notes" : "unit runs its pattern";
     text(hint, PAGE_X, PAGE_Y + 2 * (h + PAGE_GAP) + 8, 5.5, C.dim, "left", null, 3 * w + 6);
 }
@@ -670,7 +688,7 @@ function drawStrip(t) {
     var tone = liveTone(transport);
     var blink = tone === "pending" ? 0.5 + 0.5 * Math.sin(t / 70) : 1;
     led(x + 8, 24, 5, PERF_STYLE[tone], tone === "off" ? 0 : blink);
-    var midi = state.source === 0;
+    var midi = isMidiClock(state.source);
     var bw = text(midi ? formatTempo(state.tempo) : "—", x + 20, 32, 17, midi ? (program.link ? C.white : C.engrave)
         : C.dim, "left", "Menlo Bold");
     text(midi ? "BPM" : "UNIT CLOCK", x + 24 + bw, 23, 5.5, C.engrave, "left", null, x + w - (x + 24 + bw));
@@ -705,7 +723,7 @@ function drawStrip(t) {
 /** RESYNC: the unit restarts on Live's next bar line while playing, or is stopped at once while Live is stopped. */
 function startRealign() {
     send("resend");
-    if (!song || state.source !== 0) return;   // Start/Stop only reach the unit in MIDI Clock
+    if (!song || state.source !== 0) return;   // MIDI Clock only; in BOP Live alone sends transport
     if (!transport.playing) { send("raw", MIDI_STOP); return; }
     var beat = Number(song.get("current_song_time")[0]);
     var barBeats = Number(song.get("signature_numerator")[0]) * 4 / Number(song.get("signature_denominator")[0]);
@@ -721,7 +739,8 @@ function checkRealign(beat) {
 function drawOrderStrip(t) {
     var x = ORDER_X, y = ORDER_Y, w = ORDER_W;
     if (state.page !== "play") return drawEditorBar(t, x, y);
-    var conf = stepConfidence({seq: program.seq, source: state.source, state: transportState(transport)});
+    var conf = stepConfidence({seq: appSeqActive(program, state.source), source: state.source,
+        state: transportState(transport)});
     var colour = conf === "SENT" ? C.green : conf === "PREDICTED" ? C.amber : C.dim;
     var bw = text(conf, x + w, y + 10, 5.6, colour, "right");
     var order = shownOrder();
@@ -875,20 +894,31 @@ function drawUnderStep(s, x, y, w) {
     }
 }
 
+// The mode switch: EXT | MIDI | INT mirror the unit's Clock switch, BOP hands the steps to the BopPad. In BOP the heading
+// becomes a key that reopens the AVO BOP editor window (closing that window changes nothing that plays).
 function drawSourceSwitch(t) {
     var g = gfx;
     var x = SWITCH_X, y = SWITCH_Y, w = SWITCH_W;
-    for (var i = 0; i < SOURCES.length; i++) {
-        var px = x + 14 + i * SWITCH_STEP;
-        led(px - 7, y + 17, 3.5, i === 0 ? C.green : C.amber, state.source === i ? 1 : 0);
+    var bop = state.source === BOP_SOURCE;
+    if (bop) {
+        text("MODE · BOP", x, y + 6, 5.5, C.cyan, "left", null, BOP_KEY_X - x - 4);
+        key(BOP_KEY_X, y - 3, BOP_KEY_W, BOP_KEY_H, "OPEN BOP EDITOR", {lit: 1, color: C.cyan,
+            pressed: pressed("bopeditor", t)});
+        hit("bopeditor", BOP_KEY_X, y - 3, BOP_KEY_W, BOP_KEY_H);
+    } else {
+        text("CLOCK SWITCH · match the unit", x, y + 6, 5.5, C.dim, "left", null, w);
+    }
+    for (var pos = 0; pos < SWITCH_ORDER.length; pos++) {
+        var i = SWITCH_ORDER[pos], px = x + 14 + pos * SWITCH_STEP;
+        led(px - 7, y + 17, 3.5, i === 0 ? C.green : i === BOP_SOURCE ? C.cyan : C.amber, state.source === i ? 1 : 0);
         text(SWITCH_LABELS[i], px, y + 20.5, 5.5, state.source === i ? C.white : C.engrave, "left", null,
-            SWITCH_STEP - 12);
+            SWITCH_STEP - 10);
         hit("source", px - 12, y + 9, SWITCH_STEP, 16, i);
     }
     setc([0, 0, 0, 0.6]);
     roundRect(x + 4, y + 26, w - 8, 6, 3);
     g.fill();
-    var lever = x + 14 + state.source * SWITCH_STEP + 14;
+    var lever = x + 14 + SWITCH_ORDER.indexOf(state.source) * SWITCH_STEP + 10;
     linear(lever - 8, 0, lever + 8, 0, [[0, [0.55, 0.55, 0.58, 1]], [1, [0.25, 0.25, 0.27, 1]]]);
     roundRect(lever - 8, y + 24, 16, 10, 2);
     g.fill();
@@ -901,7 +931,7 @@ function knobAngle(i, count) {
 function drawKnob(k, value, t) {
     var g = gfx;
     var cx = k.cx, cy = KNOB_Y;
-    var ccOff = state.source !== 0;
+    var ccOff = !isMidiClock(state.source);
     var ignored = k.id === "length" && state.pattern === CUSTOM_PATTERN && !program.seq;
     text("CC" + k.cc + (ccOff ? " OFF" : ""), cx, cy - 22.5, 5.5, ccOff ? C.amber : C.dim, "center");
     for (var i = 0; i < k.count; i++) {
@@ -939,14 +969,14 @@ function drawKnob(k, value, t) {
 
 function drawClockInfo(t) {
     var x = CLOCK_INFO_X, y = 132, w = CLOCK_INFO_W;
-    if (state.source === 0) {
+    if (isMidiClock(state.source)) {
         var rate = formatTempo(state.tempo * unitStepsPerBeat(state.clock, program.ppqn));
         text("CLOCK " + CLOCK_LABELS[state.clock] + " → " + rate + " steps/min", x, y, 5.5, C.violet, "left", null, w);
         hit("knob", x, y - 8, w, 11, KNOBS[2]);   // wheel / drag here works the CLOCK knob
     } else {
         text("UNIT CLOCK: " + (state.source === 1 ? "TRIGGER IN" : "TEMPO KNOB"), x, y, 5.5, C.engrave, "left", null, w);
     }
-    text(state.source === 0 ? "PPQN: unit " + program.ppqn + " (SETUP) · Live 24" : "not visible over MIDI", x, y + 13,
+    text(isMidiClock(state.source) ? "PPQN: unit " + program.ppqn + " (SETUP) · Live 24" : "not visible over MIDI", x, y + 13,
         5.5, C.dim, "left", null, w);
 }
 
@@ -1120,6 +1150,10 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
         toggleProgramParam("seq");
     } else if (h.id === "source") {
         send("source", h.arg);
+        if (h.arg === BOP_SOURCE) send("bopeditor");   // clicking BOP opens the AVO BOP editor window at once
+    } else if (h.id === "bopeditor") {
+        state.pressAt.bopeditor = t;
+        send("bopeditor");
     } else if (h.id === "action") {
         state.pressAt["act" + h.arg.i] = t;
         runAction(h.arg.name);
@@ -1173,7 +1207,10 @@ function onwheel(x, y, wheelX, wheelY, cmd, shift, capslock, option, ctrl) {
         setRepeat(program, h.arg, program.repeat[h.arg] + dir);
         state.sel = h.arg;
         programChanged();
-    } else if (h.id === "source") send("source", clamp(state.source - dir, 0, 2));
+    } else if (h.id === "source") {   // steps along the panel order; never opens the editor window
+        var pos = clamp(SWITCH_ORDER.indexOf(state.source) - dir, 0, SWITCH_ORDER.length - 1);
+        send("source", SWITCH_ORDER[pos]);
+    }
     mgraphics.redraw();
 }
 onwheel.local = 1;

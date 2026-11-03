@@ -58,10 +58,15 @@ Not handled (FW): Song Position Pointer 0xF2 (dropped), note-off, pitch bend, ve
 | APP sequencer | Sends MIDI Mode notes on a 1/12-beat grid with the panel's pattern, length, clock factor, **swing, microtiming, Multistep repeats, Custom order (≤ 16)**. One step ahead through `[pipe]`, so early offsets work. The unit's own microtiming/multistep memory is never touched | SENT (full red: the note really left) |
 | Editors (Set, Clear, Save, Restore, Return) | Same actions as the hardware submenus, applied to the APP program; stored with the Live set | "edits the APP sequencer" |
 | Incoming clip MIDI | Notes/CCs on the track pass through and are shown (IN light, LCD message, step flash) | IN … |
+| BOP mode (BopPad) | AVO BOP's engine turns BopPad hits into step notes (quadrant → step) and Velocity/Pressure/Radius into CC16/17/18 bands, live, on the device's channel. Only MIDI remapping inside Max: **nothing is written to the BopPad** | BOPPAD (the step the map sent) |
 
 APP sequencer requirement: the unit must be **stopped** (DOC: while it runs, its clock decides when a note's step
 fires). With Live Sync ON and the Clock switch on MIDI, Live's Start would run it. So use APP SEQ with the switch on
 INT/EXT and RUN off, or with Sync off.
+
+BOP mode: step notes act in MIDI Mode with any switch position; the CC destinations only with the switch on MIDI,
+which BOP assumes. With Live playing and Sync ON the unit then runs on Live's clock and a hit picks the next step
+(DOC: its clock decides when). Keep Live stopped for hits that sound at once.
 
 ## 4. Pending verification
 
@@ -73,5 +78,6 @@ INT/EXT and RUN off, or with Sync off.
 | Predicted step vs the real step | No feedback exists; alignment depends on the DFAM/D-Thing step-1 alignment | Watch the DFAM's step LEDs against the panel |
 | NOT CONNECTED overlay: `[midiinfo]` inside Live lists the real CoreMIDI outputs, names match Live's MIDI To names | Built and tested in node/simulators only | Load in Live; unplug the DOREMiDi, wait 2 s |
 | jsui panel, Blob parameter, tempo-relative metro inside Live | Built and tested in node/simulators only | Load the device in Live |
+| BOP mode: editor window floats/opens via [pcontrol], hidden jsui Blob saves the map, BopPad → step + CC by ear | Built and tested in node/simulators only | Load in Live, BopPad on MIDI From, click BOP, hit each quadrant, set Pressure → Clock Mult |
 | Unit flag at FW RAM 0x010E (gates Stop/Continue) | Unidentified | — |
 | Play as Keys | Removed in fw 1.7; deliberately not exposed | — |

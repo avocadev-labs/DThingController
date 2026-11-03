@@ -92,6 +92,10 @@ shot("timing", dev => {
     [0, 12, -30, 0, 60, -8, 0, 25].forEach((m, s) => dev.ctx.setMicro(dev.ctx.program, s, m));
     dev.ctx.program.swing = 1;
 });
+shot("bop", dev => {
+    dev.ctx.param("source", 3);
+    dev.ctx.sentmsg(0x90, 64, 100);   // the BopPad just played step 3
+});
 shot("repeat-app", dev => {
     dev.ctx.state.page = "repeat";
     dev.ctx.program.seq = 1;

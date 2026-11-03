@@ -136,6 +136,7 @@ function load(file, opts) {
     function Task(fn, self) { this.fn = fn; this.self = self; tasks.push(this); }
     Task.prototype.repeat = function () {};
     Task.prototype.cancel = function () {};
+    Task.prototype.schedule = function () {};
     const ctx = {
         mgraphics: g, Task, LiveAPI, post() {},
         MGraphics: function (w, h) { const mg = new SvgGraphics(w, h); mg.begin(); ctx.offscreen = (ctx.offscreen || 0) + 1; return mg; },

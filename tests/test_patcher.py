@@ -36,7 +36,10 @@ def by_prefix(prefix):
     return next(i for i, b in BOXES.items() if b.get("text", "").startswith(prefix))
 
 
-PANEL = next(i for i, b in BOXES.items() if b["maxclass"] == "jsui")
+PANEL = next(i for i, b in BOXES.items() if b.get("filename") == "dthing_panel.js")
+BOP = next(i for i, b in BOXES.items() if b.get("filename") == "dthing_bop.js")
+BOP_WIN = by_text("p bopeditor")[0]
+BOP_PC = next(l["source"][0] for l in LINES if l["destination"] == [BOP_WIN, 0])
 
 # ------------------------------------------------------------------ structure
 for l in LINES:
@@ -47,8 +50,14 @@ params = {b["varname"]: b["saved_attribute_attributes"]["valueof"] for b in BOXE
 longnames = [v["parameter_longname"] for v in params.values()]
 check(len(longnames) == len(set(longnames)), f"{len(longnames)} parameter longnames are unique")
 expected = {"Length", "Pattern", "Clock", "ClockSource", "Channel", "Resend", "Program"} | {f"Step{i}" for i in range(1, 9)}
-expected |= {"SyncBPM", "SyncRun", "AppSeq", "Swing", "PerfView"}
-check(set(params) == expected, f"every earlier parameter is kept, plus Program and the four toggles: {sorted(params)}")
+expected |= {"SyncBPM", "SyncRun", "AppSeq", "Swing", "PerfView", "BopMap"}
+check(set(params) == expected, f"every earlier parameter is kept, plus Program, the toggles and BopMap: {sorted(params)}")
+check(params["ClockSource"]["parameter_enum"] == ["MIDI", "EXTERNAL", "INTERNAL", "BOP"]
+      and params["ClockSource"]["parameter_longname"] == "D-Thing Clock Switch",
+      "mode parameter: BOP appended (saved sets keep MIDI/EXTERNAL/INTERNAL), same longname for automation")
+check(params["BopMap"]["parameter_type"] == 3 and params["BopMap"]["parameter_invisible"] == 1
+      and BOXES[BOP]["maxclass"] == "jsui" and not BOXES[BOP].get("presentation"),
+      "BOP map = stored-only Blob parameter on a hidden jsui (saved with the Live set)")
 for name, initial in (("SyncBPM", 1), ("SyncRun", 1), ("AppSeq", 0), ("Swing", 0)):
     v = params[name]
     check(v["parameter_invisible"] == 0 and v["parameter_enum"] == ["off", "on"] and v["parameter_initial"] == [initial],
@@ -76,7 +85,7 @@ check(len(presented) == 1 and presented[0]["maxclass"] == "jsui", "the jsui pane
 check(presented[0]["presentation_rect"] == [0, 0, PATCHER["devicewidth"], 169], "panel fills the device (169 px tall)")
 check(BOXES[PANEL]["filename"] == "dthing_panel.js", "panel loads the generated dthing_panel.js")
 check(params["PerfView"]["parameter_invisible"] == 1, "PERF VIEW is Stored Only (UI state, reopens with the set)")
-for name in ("dthing_panel.js", "dthing_engine.js", "dthing_perf.js"):
+for name in ("dthing_panel.js", "dthing_engine.js", "dthing_perf.js", "dthing_bop.js", "dthing_bop_editor.js"):
     with open(os.path.join(DEVICE, name), "rb") as f:
         data = f.read()
     check(all(c < 128 for c in data), f"{name} is plain ASCII")
@@ -93,6 +102,8 @@ class Sim:
         self.engine = []     # messages the APP sequencer js received
         self.perfwin = []    # messages [pcontrol] received
         self.perf = []       # (inlet, message) the PERF window abstraction received
+        self.bop = []        # messages the BOP host jsui received
+        self.bopwin = []     # (inlet, message) [p bopeditor] received
 
     def emit(self, oid, outlet, value):
         for l in LINES:
@@ -105,7 +116,7 @@ class Sim:
         args = text.split()[1:]
         st = self.state.setdefault(oid, {})
         if cls == "jsui":
-            self.panel.append(v)
+            (self.bop if oid == BOP else self.panel).append(v)
         elif cls in ("live.tab", "live.numbox", "live.toggle"):
             if v != "bang":
                 st["v"] = v
@@ -118,7 +129,12 @@ class Sim:
         elif cls != "newobj":
             return
         elif text == "pcontrol":
-            self.perfwin.append(v)
+            if oid == BOP_PC:
+                self.bopwin.append((0, v))
+            else:
+                self.perfwin.append(v)
+        elif text == "p bopeditor":
+            self.bopwin.append((inlet, v))
         elif text == "dthing_perf":
             self.perf.append((inlet, v))
         elif text.startswith("js dthing_engine"):
@@ -147,6 +163,8 @@ class Sim:
             self.emit(oid, 0, v + a if text[0] == "+" else v - a if text[0] == "-" else v * a)
         elif text.startswith("== "):
             self.emit(oid, 0, int(v == int(args[0])))
+        elif text.startswith("!= "):
+            self.emit(oid, 0, int(v != int(args[0])))
         elif text.startswith("sel "):
             outs = [int(a) for a in args]
             self.emit(oid, outs.index(v) if v in outs else len(outs), "bang" if v in outs else v)
@@ -312,6 +330,62 @@ check(pjsui["filename"] == "dthing_perf.js" and PERF["openinpresentation"] == 1 
 with open(os.path.join(ROOT, "scripts", "install.sh")) as f:
     install = f.read()
 check("dthing_perf.maxpat" in install and "dthing_perf.js" in install, "install copies the PERF window files")
+
+# ------------------------------------------------------------------ BOP mode
+MIDIIN = by_text("midiin")[0]
+sim = param(ready(), "ClockSource", 3)
+check(["bopmode", 3] in sim.bop and ["param", "source", 3] in sim.panel, "BOP: the host and the panel hear the mode")
+check(["param", "length", 7] in sim.panel, "entering BOP resends the CCs (the unit's switch is assumed on MIDI)")
+sim.sent.clear()
+for byte in (0x90, 36, 100):
+    sim.recv(MIDIIN, 0, byte)
+check(sim.sent == [] and [["bopbyte", b] for b in (0x90, 36, 100)] == [m for m in sim.bop if m[0] == "bopbyte"],
+      "BOP: the BopPad's bytes go to the BOP map only — nothing passes straight through")
+sim.emit(BOP, 0, ["midi", 0x90, 60, 100])
+check(sim.sent == [0x90, 60, 100] and ["sentmsg", 0x90, 60, 100] in sim.panel,
+      "the map's output leaves through the load gate and is echoed to the panel")
+sim.sent.clear()
+check(panel_says(sim, "cc", 18, 96).sent == [0xB0, 18, 96], "BOP: panel knobs' CCs still pass")
+sim.sent.clear()
+sim.emit(by_prefix("js dthing_engine"), 0, [64, 120.0])
+check(sim.sent == [], "BOP: the APP sequencer's notes are gated off (no second stream of step notes)")
+sim = param(ready(), "ClockSource", 3)
+param(sim, "ClockSource", 1)
+sim.sent.clear()
+for byte in (0x90, 36, 100):
+    sim.recv(MIDIIN, 0, byte)
+check(sim.sent == [0x90, 36, 100] and ["bopmode", 1] in sim.bop, "leaving BOP: clips pass through again, the host is told")
+sim.emit(by_prefix("js dthing_engine"), 0, [64, 120.0])
+check(sim.sent[-3:] == [0x90, 64, 0], "and the APP sequencer plays again")
+check(param(Sim(), "ClockSource", 3).sent == [], "BOP recalled while loading sends nothing")
+sim = Sim()
+sim.emit(BOP, 0, ["midi", 0x90, 60, 100])
+check(sim.sent == [], "the map's output waits for the load gate too")
+sim = param(ready(), "Channel", 5)
+check(["bopchannel", 5] in sim.bop, "the MIDI Channel parameter reaches the host (BOP sends on it)")
+sim = panel_says(ready(), "bopeditor")
+check(sim.bop == ["bopopen"], "panel 'bopeditor' (BOP click / OPEN BOP EDITOR) asks the host to open the editor")
+sim = ready()
+sim.emit(BOP, 0, ["editorwin", "prepare"])
+sim.emit(BOP, 0, ["editorwin", "open"])
+sim.emit(BOP, 0, ["editor", "{}"])
+check(sim.bopwin == [(1, "prepare"), (0, "open"), (1, ["editor", "{}"])],
+      f"host -> float flags, [pcontrol] open, then the map into the window: {sim.bopwin}")
+sim.emit(BOP_WIN, 0, ["edit", "quadrants.0.instrument", "3"])
+check(["edit", "quadrants.0.instrument", "3"] in sim.bop, "the window's edits go back to the host")
+sim.emit(BOP, 0, ["bopsay", "EXPORTED"])
+check(["bopsay", "EXPORTED"] in sim.panel, "host notes reach the panel's LCD")
+win = BOXES[BOP_WIN]["patcher"]
+wb = [b["box"] for b in win["boxes"]]
+check(wb[0]["maxclass"] == "textedit" and any(b.get("filename") == "dthing_bop_editor.js" and b.get("presentation")
+                                                for b in wb),
+      "editor window: AVO BOP's editor jsui in presentation, its search field first (drawn on top)")
+check(any("window flags float" in b.get("text", "") for b in wb) and win["openinpresentation"] == 1,
+      "editor window floats and opens in presentation")
+with open(os.path.join(DEVICE, "avobop", "avobop_editor.js"), "rb") as f, \
+        open(os.path.join(DEVICE, "dthing_bop_editor.js"), "rb") as g:
+    check(f.read() == g.read(), "dthing_bop_editor.js is AVO BOP's generated editor, byte for byte (reused, not rebuilt)")
+check("dthing_bop.js" in install and "dthing_bop_editor.js" in install, "install copies the BOP host and editor")
 
 # ------------------------------------------------------------------ connection poll
 poll = by_prefix("metro 2000")

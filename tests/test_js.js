@@ -148,6 +148,17 @@ check(m.stepConfidence({seq: 0, source: 0, state: "playing"}) === "PREDICTED" &&
     m.stepConfidence({seq: 1, source: 2, state: "playing"}) === "SENT" &&
     m.stepConfidence({seq: 0, source: 1, state: "playing"}) === "UNIT CLOCK", "step-light confidence labels");
 
+// ------------------------------------------------------------------ model: BOP mode (the fourth position)
+check(same(m.SOURCES, ["MIDI", "EXT", "INT", "BOP"]) && m.BOP_SOURCE === 3, "BOP is appended: saved indexes 0-2 keep their meaning");
+check(same(m.SWITCH_ORDER.map(i => m.SOURCES[i]), ["EXT", "MIDI", "INT", "BOP"]), "panel order EXTERNAL | MIDI | INTERNAL | BOP");
+check(m.isMidiClock(0) && m.isMidiClock(3) && !m.isMidiClock(1) && !m.isMidiClock(2), "BOP assumes the unit's switch on MIDI");
+check(!m.appSeqActive({seq: 1}, 3) && m.appSeqActive({seq: 1}, 0) && !m.appSeqActive({seq: 0}, 0),
+    "BOP silences the APP sequencer without changing its setting");
+rows = m.lcdLines(Object.assign({}, view, {source: 3}));
+check(rows[1] === "BOP  120.0 x1    RUN", `LCD in BOP: ${JSON.stringify(rows[1])}`);
+check(m.stepConfidence({seq: 1, source: 3, state: "playing"}) === "BOPPAD", "BOP step light = what the BopPad sent");
+check(m.unitState(m.createTransport(), 3).word !== "OWN CLOCK", "BOP: the unit follows Live's clock (MIDI assumed)");
+
 // ------------------------------------------------------------------ model: connection
 const cs = m.connectionStatus;
 const cable = ["IAC Driver Bus 1", "DOREMiDi", "Fireface UCX II"];
@@ -312,8 +323,8 @@ check(has(d, ["clock", 4]), "wheel on the CC18 tag works the CLOCK knob too");
 d.out.length = 0;
 d.ctx.onwheel(640, 129, 0, -1, 0, 0, 0, 0, 0);
 check(has(d, ["clock", 2]), "wheel on the CLOCK x1 -> steps/min line steps CC18 down");
-d.ctx.onclick(705, 26, 1, 0, 0, 0, 0, 0);
-check(has(d, ["source", 1]), "clicking EXTERNAL sets the CLOCK SWITCH parameter");
+d.ctx.onclick(655, 26, 1, 0, 0, 0, 0, 0);
+check(has(d, ["source", 1]) && !has(d, ["bopeditor"]), "clicking EXTERNAL (first position) sets the mode parameter");
 const stored = d.ctx.getvalueof();
 let d2 = panel();
 d2.ctx.setvalueof.apply(null, stored.map((v, i) => i === 1 ? 1 : v));
@@ -323,7 +334,7 @@ check(d2.ctx.program.seq === 1, "the stored program is restored from Live");
 const smallestFont = g => Math.min(...g.out.join("\n").match(/font-size="[\d.]+"/g).map(f => Number(f.slice(11, -1))));
 d = panel({width: 1170, height: 254});
 let drawn = 0, minFont = Infinity;
-["play", "custom", "timing", "repeat", "setup"].forEach(pg => [0, 1].forEach(seq => [0, 1, 2].forEach(src =>
+["play", "custom", "timing", "repeat", "setup"].forEach(pg => [0, 1].forEach(seq => [0, 1, 2, 3].forEach(src =>
     [0, 1].forEach(pl => [0, 2, 5, 6].forEach(pat => {
         d.ctx.state.page = pg;
         d.ctx.program.seq = seq;
@@ -335,7 +346,7 @@ let drawn = 0, minFont = Infinity;
         minFont = Math.min(minFont, smallestFont(d.paint()));
         drawn++;
     })))));
-check(drawn === 240, "240 panel states painted without errors (also at 1.5x size)");
+check(drawn === 320, "320 panel states (4 modes) painted without errors (also at 1.5x size)");
 check(minFont === Infinity || minFont >= 8.5, `no label below 8.5 px in any state (smallest ${minFont})`);
 
 // The BPM readout sets Live's tempo (drag / wheel, Shift x10, clamped); Live's tempo changes show up in it.
@@ -507,6 +518,106 @@ w.ctx.state(JSON.stringify(Object.assign({}, sent, {offline: "NO DOREMiDi"})));
 check(w.paint().texts.indexOf("NOT CONNECTED · NO DOREMiDi") >= 0, "PERF window greys when the unit can't be reached");
 w.ctx.onclick(500, 20);
 check(w.out.some(o => o[1] === "close"), "its CLOSE key asks the device to close it");
+
+// ------------------------------------------------------------------ panel: BOP mode
+d = panel();
+const sourceAt = i => { const h = d.ctx.hits.find(x => x.id === "source" && x.arg === i);
+    return [(h.x + 3) * d.ctx.view.scale + d.ctx.view.ox, (h.y + 3) * d.ctx.view.scale + d.ctx.view.oy]; };
+check(sourceAt(1)[0] < sourceAt(0)[0] && sourceAt(0)[0] < sourceAt(2)[0] && sourceAt(2)[0] < sourceAt(3)[0],
+    "switch drawn EXT | MIDI | INT | BOP");
+d.out.length = 0;
+d.ctx.onclick(...sourceAt(3), 1, 0, 0, 0, 0, 0);
+check(same(msgs(d), [["source", 3], ["bopeditor"]]), "clicking BOP sets the mode, then opens the AVO BOP editor");
+d.ctx.param("source", 3);
+d.paint();
+let bopTexts = d.paint().texts;
+check(bopTexts.indexOf("OPEN BOP EDITOR") >= 0 && bopTexts.indexOf("MODE · BOP") >= 0 && bopTexts.indexOf("CC16") >= 0,
+    "BOP: OPEN BOP EDITOR key on the switch heading; CCs not marked OFF (switch assumed on MIDI)");
+d.out.length = 0;
+d.ctx.onclick(...at("bopeditor"), 1, 0, 0, 0, 0, 0);
+check(same(msgs(d), [["bopeditor"]]), "OPEN BOP EDITOR reopens the window and changes nothing else");
+d.ctx.notein(60, 100);
+d.ctx.ccin(16, 64);
+check(d.ctx.state.lastStep === -1 && d.ctx.state.outAt < 0, "the BopPad's raw notes/CCs don't light a step or count as sent");
+d.ctx.sentmsg(0x90, 64, 100);
+check(same(d.ctx.currentStep(), {step: 2, sure: true}), "what the BOP map sent lights its step, with Live stopped");
+d.out.length = 0;
+d.ctx.onclick(...at("realign"), 1, 0, 0, 0, 0, 0);
+check(has(d, ["resend"]) && !msgs(d).some(x => x[0] === "raw"), "RESYNC in BOP resends CCs only: no Start/Stop from the device");
+d.ctx.bopsay("REFUSED:", "RYTM", "PRESET");
+check(d.ctx.state.message === "REFUSED: RYTM PRESET", "BOP host notes reach the LCD");
+d.ctx.param("source", 2);
+d.paint();
+d.out.length = 0;
+d.ctx.onwheel(...sourceAt(2), 0, -1, 0, 0, 0, 0, 0);
+check(same(msgs(d), [["source", 3]]), "wheel from INT steps to BOP and never opens the window");
+check(d.paint().texts.indexOf("OPEN BOP EDITOR") < 0, "outside BOP the key is gone");
+
+// ------------------------------------------------------------------ BOP host (dthing_bop.js: AVO BOP's engine + bop.js)
+function bopHost() {
+    const b = load(path.join(ROOT, "device", "dthing_bop.js"));
+    b.say = () => b.out.filter(o => o[1] === "bopsay").map(o => o.slice(2).join(" "));
+    b.midi = () => b.out.filter(o => o[1] === "midi").map(o => o.slice(2));
+    b.bytes = list => list.forEach(x => b.ctx.bopbyte(x));
+    return b;
+}
+let b = bopHost();
+check(JSON.parse(b.ctx.getvalueof()).target === "dthing", "the BOP map is an AVO BOP preset with the D-Thing target");
+b.bytes([0x90, 36, 100]);
+check(b.midi().length === 0, "outside BOP nothing is translated");
+b.ctx.bopmode(3);
+b.ctx.bopchannel(5);
+b.bytes([0x90, 36, 100, 0x91, 40, 90]);
+check(same(b.midi(), [[0x94, 60, 100], [0x94, 62, 90]]), "quadrants A/B play steps 1/2 (C, D) on the device's channel 5");
+b.out.length = 0;
+b.bytes([0xF8, 0xFA, 0xFC, 0xC0, 3]);
+check(b.midi().length === 0, "clock, Start/Stop and program changes from the BopPad never pass");
+b.ctx.edit("quadrants.0.mods.0.source", "pressure");      // Max may drop the JSON quotes
+b.ctx.edit("quadrants.0.mods.0.dest", "\"dthing.clock\"");
+b.ctx.edit("quadrants.0.mods.0.enabled", "true");
+b.out.length = 0;
+b.bytes([0xB0, 20, 127]);
+check(same(b.midi(), [[0xB4, 18, 96]]), "an edit acts at once: Pressure on A -> Clock Mult x4 (CC18 = 96), no Send");
+check(b.ctx.notified > 0, "edits mark the Live set changed (Blob parameter)");
+b.out.length = 0;
+b.ctx.edit("quadrants.1.instrument", "7");
+b.bytes([0x91, 40, 90]);
+check(same(b.midi(), [[0x84, 62, 0], [0x94, 71, 90]]), "quadrant B moved to step 8: its held D closes, B plays");
+b.bytes([0x81, 40, 0]);
+b.out.length = 0;
+b.ctx.edit("quadrants.0.mods.0.dest", "\"filter.cutoff\"");
+check(b.say().length === 1 && JSON.parse(b.ctx.getvalueof()).quadrants[0].mods[0].dest === "dthing.clock",
+    "a Rytm destination is refused, the map unchanged");
+b.bytes([0x90, 36, 100]);
+b.out.length = 0;
+b.ctx.bopmode(1);
+check(same(b.midi(), [[0x84, 60, 0]]), "leaving BOP closes the held note");
+b.out.length = 0;
+b.bytes([0x90, 36, 100]);
+check(b.midi().length === 0, "and stops translating");
+const savedMap = b.ctx.getvalueof();
+b.ctx.bopmode(3);
+b.bytes([0xB0, 20, 127, 0x80, 36, 0, 0x90, 36, 100]);
+check(b.midi().some(m => same(m, [0xB4, 18, 96])), "back in BOP the same map plays (kept through EXT/MIDI/INT)");
+let b2 = bopHost();
+b2.ctx.setvalueof(savedMap);
+check(JSON.parse(b2.ctx.getvalueof()).quadrants[0].mods[0].dest === "dthing.clock", "the map is restored from the Live set");
+const rytm = JSON.parse(savedMap);
+delete rytm.target;
+b2.ctx.setvalueof(JSON.stringify(rytm));
+check(b2.say()[0] === "REFUSED: RYTM PRESET" && JSON.parse(b2.ctx.getvalueof()).target === "dthing",
+    "a Rytm (AVO BOP) preset is refused");
+b2.out.length = 0;
+b2.ctx.bopopen();
+check(same(b2.out.map(o => o[1] + (o[1] === "editorwin" ? " " + o[2] : "")), ["editorwin prepare", "editorwin open", "editor"]),
+    "OPEN BOP EDITOR: float flags, open, then the map");
+b2.ctx.edit("@slot", "2");
+check(JSON.parse(b2.out[b2.out.length - 1][2]).slot === 2, "the editor's MOD 1-4 selector is view state");
+const ed = load(path.join(ROOT, "device", "dthing_bop_editor.js"), {width: 440, height: 430});
+ed.ctx.editor(b2.out[b2.out.length - 1][2]);
+let edTexts = ed.paint().texts;
+check(edTexts.indexOf("AVO BOP · D-THING") >= 0 && edTexts.indexOf("Clock Mult") >= 0,
+    "the vendored AVO BOP editor draws the BOP map (D-Thing destinations)");
 
 // ------------------------------------------------------------------ panel: connection overlay
 function scan(dev, names) {

@@ -61,4 +61,28 @@
   [pcontrol] opens it, so Live stays full-screen. Open/closed is the Stored-only PERF VIEW parameter: an open window
   reopens after load or reload (once Live is ready). The window's own close button can't be observed, so only its
   CLOSE key (or Shift-click on PERF VIEW) clears that. Not yet tried in Live (**[U]**: float + reload behaviour).
+- **BOP = a fourth value of the existing mode parameter, appended.** "D-Thing Clock Switch" keeps its longname and
+  indexes 0-2 (MIDI/EXTERNAL/INTERNAL), so saved sets, automation and Push banks stay valid; only the panel draws the
+  order EXTERNAL | MIDI | INTERNAL | BOP. BOP is treated as MIDI Clock (CC gate open, predictions, LCD BPM) because the
+  BOP map's CC destinations only act there; the unit's real switch can't be read, so this is an assumption.
+- **AVO BOP's engine and editor are vendored, not re-implemented.** `sync_avobop.py` copies AVO BOP's generated
+  `avobop_engine.js` (its core.js + parameter DBs) and `avobop_editor.js` into `device/avobop/` with the source commit;
+  the build prepends the engine to `js/bop.js` and copies the editor byte-for-byte as `dthing_bop_editor.js` (renamed so
+  Max's search path can't pick AVO BOP's own copy of another version). The D-Thing as an output lives in AVO BOP's
+  preset `target: "dthing"` (AVO BOP docs/MAPPING.md), so both devices share one rule set and one fixture file.
+  Committed copies keep this repo buildable without an AVO BOP checkout.
+- **The BOP map lives in a hidden jsui with its own Blob parameter** (D-Thing BOP Map), not in the panel's program:
+  the panel's program format stays as it is, the map is AVO BOP's JSON preset unchanged (import/export interchange),
+  and mode changes never touch it. The editor window is a view: edits come back as "edit <path> <json>", are validated
+  by AVO BOP's `applyEdit` and act at once. Entering BOP clears the engine's "last value sent" memory (the panel's
+  knobs may have moved CC16-18 meanwhile); leaving BOP closes held notes.
+- **No duplicate routing, no second transport.** In BOP the clip passthrough is gated off (the BopPad's raw notes would
+  double every hit), the APP sequencer's notes are gated off, the engine's parser drops realtime/SysEx/system bytes,
+  and RESYNC sends no Start/Stop: Live's MIDI Sync remains the only clock and transport. Every BOP message goes through
+  the same load gate (nothing during the first second) and is rewritten onto the device's MIDI Channel.
+- **The editor window = [p bopeditor] opened with [pcontrol], floated like the PERF window.** Embedded rather than an
+  abstraction file, as in AVO BOP, so it travels inside the .amxd; its data arrives through an inlet (no send names).
+  Clicking BOP opens it; automation or the wheel switching to BOP never pops a window. Not tried in Live (**[U]**).
+- **BopPad hardware configuration is out of scope by design.** BOP is live remapping inside Max only; nothing is sent to
+  the BopPad (no preset/SysEx write was implemented or verified), and the UI says so.
 
