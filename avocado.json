@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dorefraim-dev/AvocadoSync/main/docs/avocado.schema.json",
+  "id": "dthing-controller",
+  "name": "D-Thing (Max for Live)",
+  "type": "device",
+  "summary": "Max for Live D-Thing controller.",
+  "repository": "dorefraim-dev/DThingController",
+  "platforms": ["macOS"],
+  "architectures": ["arm64"],
+  "tags": ["HARDWARE COMPANION", "MIDI"],
+  "components": [
+    { "kind": "m4l", "path": "D-Thing", "destination": "$ABLETON_USER_LIBRARY/Presets/MIDI Effects/Max MIDI Effect" }
+  ],
+  "build": {
+    "command": "python3 -W error device/build_device.py >/dev/null && rm -rf build/D-Thing && mkdir -p build/D-Thing && cp device/D-Thing.amxd device/dthing_route.js device/dthing_panel.js device/dthing_engine.js device/dthing_perf.maxpat device/dthing_perf.js device/dthing_bop.js device/dthing_bop_editor.js build/D-Thing/",
+    "products": ["build/D-Thing"]
+  }
+}
