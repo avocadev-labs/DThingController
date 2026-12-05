@@ -85,4 +85,17 @@
   Clicking BOP opens it; automation or the wheel switching to BOP never pops a window. Not tried in Live (**[U]**).
 - **BopPad hardware configuration is out of scope by design.** BOP is live remapping inside Max only; nothing is sent to
   the BopPad (no preset/SysEx write was implemented or verified), and the UI says so.
-
+- **CV output = a second, separate device (`cv/`, "DFAM CV", Max Instrument), not a mode of the panel.** A MIDI effect
+  cannot output audio, and `build_device.py` builds one patcher at import, so a variant would mean restructuring it.
+  The panel device already speaks "one note = one step"; DFAM CV sits after it on the track and turns those notes
+  into ADV/CLOCK pulse bursts (1-8 pulses = forward distance, same step = a whole lap). The panel stays untouched and
+  any clip or keyboard can play the DFAM too. CC16-18 and Start/Stop mean nothing to it: use the APP sequencer.
+- **Pulses = `[line~]` 0 -> n through `[cos~]`, negative half kept.** One message makes exactly n square pulses with
+  sample-accurate spacing and a low rest level; no `[metro]`/`[uzi]` timing in the burst. The output goes to the
+  track's Audio To (no in-device routing): the user points it at a DC-coupled output (UCX II).
+- **The DFAM's step is ASSUMED.** No jack reports it. DFAM AT shows the assumed step and a click corrects it; it is a
+  Hidden parameter so the per-note updates stay out of Live's undo history. A note arriving while a burst is still
+  playing is dropped: restarting the ramp would lose pulses and the position with them.
+- **Unverified on hardware (**[U]**):** whether the UCX II's level crosses the ADV/CLOCK threshold on an unbalanced
+  cable, the shortest pulse the DFAM counts (default 1 ms, dial 0.2-5 ms), whether the in-between steps of a burst
+  are audible, how Live folds the stereo track into a mono Ext. Out, and the device itself in Live.
