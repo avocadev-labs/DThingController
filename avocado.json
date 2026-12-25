@@ -4,7 +4,7 @@
   "name": "D-Thing (Max for Live)",
   "type": "device",
   "summary": "Max for Live D-Thing controller.",
-  "repository": "dorefraim-dev/DThingController",
+  "repository": "avocadev-labs/DThingController",
   "platforms": ["macOS"],
   "architectures": ["arm64"],
   "tags": ["HARDWARE COMPANION", "MIDI"],
